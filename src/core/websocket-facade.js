@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { redactWebviewPayload } from "./webview.js";
+import { UiCommandDispatcher } from "./ui-command-dispatcher.js";
 import { localEntityId, nowIso, sha256 } from "../shared/util.js";
 import { entityCommandIds, entityCommandMetadata } from "./device-metadata.js";
 import { bridgeWebSocketMessage } from "./websocket-rest-bridge.js";
@@ -111,6 +112,8 @@ export class CoreWebSocketFacade {
   constructor(platform) {
     this.platform = platform;
     this.peers = new Set();
+    this.uiCommands = new UiCommandDispatcher();
+    this.platform.webviewCommand = (data) => this.uiCommands.execute(data);
     this.discovery = { active: false, drivers: [] };
   }
 
@@ -124,6 +127,9 @@ export class CoreWebSocketFacade {
     const client = {
       peer,
       authenticated: preAuthenticated || this.#validToken(token),
+      token,
+      administrator: preAuthenticated || this.#adminToken(token),
+      localUi: Boolean(token && this.platform.coreToken && token === this.platform.coreToken),
       channels: new Set(),
       subscriptionsExplicit: false
     };
@@ -140,6 +146,7 @@ export class CoreWebSocketFacade {
     this.platform.events.on("event", eventListener);
     peer.on("message", (raw) => this.#message(client, raw));
     peer.on("close", () => {
+      this.uiCommands.detach(client.peer);
       this.peers.delete(client);
       this.platform.events.off("event", eventListener);
     });
@@ -152,6 +159,12 @@ export class CoreWebSocketFacade {
     } else if (preAuthenticated) {
       setImmediate(() => response(peer, 0, "authentication", { core: this.platform.version }));
     }
+  }
+
+  #adminToken(token) {
+    if (!token) return false;
+    if (this.platform.adminToken && token === this.platform.adminToken) return true;
+    return Boolean(this.platform.db.findApiKey(sha256(String(token)))?.scopes?.includes("admin"));
   }
 
   #validToken(token) {
@@ -170,6 +183,7 @@ export class CoreWebSocketFacade {
     let message;
     try { message = JSON.parse(raw.toString()); }
     catch { return; }
+    if (message.kind === "resp" && client.authenticated && client.localUi) { this.uiCommands.receive(client.peer,message); return; }
     if (message.kind !== "req" || !Number.isInteger(Number(message.id)) || !message.msg) return;
     const id = Number(message.id);
     const data = message.msg_data && typeof message.msg_data === "object" ? message.msg_data : {};
@@ -177,6 +191,9 @@ export class CoreWebSocketFacade {
     if (message.msg === "auth") {
       if (this.#validToken(data.token)) {
         client.authenticated = true;
+        client.token = data.token;
+        client.administrator = this.#adminToken(data.token);
+        client.localUi = Boolean(data.token && this.platform.coreToken && data.token === this.platform.coreToken);
         response(client.peer, id, "authentication", { core: this.platform.version });
       } else {
         response(client.peer, id, "authentication", { code: "AUTH_FAILED", message: "Invalid Core API token" }, 401);
@@ -226,6 +243,11 @@ export class CoreWebSocketFacade {
 
     switch (msg) {
       case "ping": return response(peer, id, "pong", data);
+      case "set_ui_info": {
+        if (!client.localUi) throw Object.assign(new Error("Local UI token required"),{status:403,errorCode:"FORBIDDEN"});
+        this.uiCommands.register(peer,data);
+        return response(peer,id,"result",{});
+      }
       case "get_event_channels": return response(peer, id, "event_channels", { channels: [...EVENT_CHANNELS] });
       case "get_event_subscriptions": return response(peer, id, "event_subscriptions", { channels: [...client.channels] });
       case "subscribe_events": {
@@ -329,6 +351,7 @@ export class CoreWebSocketFacade {
 
       case "get_configuration": return response(peer, id, "configuration", this.platform.configuration.getAll());
       case "reset_configuration": {
+        if (!client.administrator) throw Object.assign(new Error("Admin scope required"),{status:403,errorCode:"FORBIDDEN"});
         this.platform.configuration.reset();
         return response(peer, id, "result", successMessage());
       }
@@ -447,13 +470,20 @@ export class CoreWebSocketFacade {
       case "get_entity_types": return response(peer, id, "entity_types", this.platform.supportedEntityTypes);
       case "get_entities": {
         const filter = data.filter || {};
-        const values = entityFilter(this.#allEntities(), filter).map(coreEntity);
+        const originals = entityFilter(this.#allEntities(), filter);
+        const values = originals.map(coreEntity);
         const page = pageSlice(values, { ...(data.paging || {}), sort: data.sort, order: data.order, lang: data.lang });
+        if (client.localUi) {
+          const byId = new Map(originals.map(e=>[e.entity_id,e]));
+          for (const e of page.items) if (e.entity_type==="webview") e.options = byId.get(e.entity_id)?.options || e.options;
+          return peer.send(JSON.stringify({kind:"resp",req_id:id,msg:"entities",code:200,msg_data:{filter,paging:page.paging,entities:page.items}}));
+        }
         return response(peer, id, "entities", { filter, paging: page.paging, entities: page.items });
       }
       case "get_entity": {
         const value = this.#findEntity(data.entity_id);
         if (!value) throw Object.assign(new Error(`Entity ${data.entity_id} not found`), { status: 404 });
+        if (client.localUi && value.entity_type==="webview") return peer.send(JSON.stringify({kind:"resp",req_id:id,msg:"entity",code:200,msg_data:{...coreEntity(value),options:value.options}}));
         return response(peer, id, "entity", coreEntity(value));
       }
       case "get_available_entities": {

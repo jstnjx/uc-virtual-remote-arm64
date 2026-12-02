@@ -187,6 +187,7 @@ export function applyEntityOptionsUpdate(entity = {}, update = undefined) {
 // configured entity.
 export function mergeDriverOptions(previousOptions, nextOptions, entityType) {
   const next = driverOptions(nextOptions && typeof nextOptions === "object" ? nextOptions : {}) || {};
+  if (entityType === "webview") return { ...next, editable: false, ...(previousOptions?.user ? {user: structuredClone(previousOptions.user)} : {}) };
   const user = cleanUserOverrides(entityType, previousOptions?.user);
   return Object.keys(user).length ? { ...next, user } : { ...next };
 }

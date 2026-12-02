@@ -1,3 +1,4 @@
+import { getWebviewConfig, setWebviewConfig } from "./webview.js";
 import { clampInteger } from "../shared/util.js";
 
 function localeParts(locale) {
@@ -205,6 +206,7 @@ export class ConfigurationService {
       // Web Configurator 2.3.3 exposes this aggregate section as `voice`
       // while its write endpoint remains /cfg/voice_control.
       voice: structuredClone(voiceControl),
+      webview: getWebviewConfig(this.platform),
       features: mergeFeatures(defaults.features, stored.features),
       sync_mode:
         this.platform.syncMode?.configurationState?.(true) ||
@@ -225,6 +227,7 @@ export class ConfigurationService {
   }
 
   update(section, patch) {
+    if (section === "webview") return setWebviewConfig(this.platform, patch);
     if (section === "sync_mode") {
       return this.platform.syncMode.handleConfigurationPatch(patch);
     }
@@ -280,6 +283,7 @@ export class ConfigurationService {
     }
     if (!section) {
       this.platform.db.setSetting("configuration", {});
+      this.platform.db.setSetting("webview_config", {});
       const value = this.getAll();
       this.#syncLightingToSimulator(value);
       this.platform.events.publish("configuration.change", {

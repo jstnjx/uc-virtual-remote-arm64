@@ -383,6 +383,16 @@ export class PlatformHttpServer {
     return Boolean(key && this.platform.db.findApiKey(sha256(key)));
   }
 
+  #adminAuthenticated(request) {
+    if (this.#sessionAuthenticated(request)) return true;
+    const auth = String(request.headers.authorization || "");
+    const key = request.headers["api-key"] || (auth.startsWith("Bearer ") ? auth.slice(7) : null) || new URL(request.url,"http://localhost").searchParams.get("token");
+    if (key && (key === this.internalToken || key === this.platform.adminToken)) return true;
+    if (key && this.platform.db.findApiKey(sha256(key))?.scopes?.includes("admin")) return true;
+    const credentials=decodeBasic(auth);
+    return Boolean(credentials?.username==="web-configurator" && credentials.password===this.platform.pin);
+  }
+
   #coreApiAuthenticated(request) {
     if (this.#authenticated(request, false)) return true;
     const credentials = decodeBasic(request.headers.authorization);
@@ -1995,7 +2005,7 @@ export class PlatformHttpServer {
       return json(response, 200, this.platform.configuration.update("network", { ...network, wifi: { ...(network.wifi || {}), ...(await body(request)) } }));
     }
     if (pathname === "/cfg" && method === "GET") return json(response, 200, this.platform.configuration.getAll());
-    if (pathname === "/cfg" && method === "DELETE") { this.platform.configuration.reset(); return noContent(response); }
+    if (pathname === "/cfg" && method === "DELETE") { if (!this.#adminAuthenticated(request)) return json(response,403,{code:"FORBIDDEN",message:"Admin scope required"}); this.platform.configuration.reset(); return noContent(response); }
     params = match(pathname, "/cfg/:section");
     if (params && ["button", "bt", "device", "display", "features", "haptic", "localization", "network", "power_saving", "profile", "software_update", "sound", "voice_control"].includes(params.section)) {
       if (method === "GET") return json(response, 200, this.platform.configuration.get(params.section));

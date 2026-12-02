@@ -376,7 +376,7 @@ export class IntegrationManager {
     const resolved = this.resolveIntegration(entity.integration_id);
     const connection = resolved ? this.connections.get(resolved.record_id) : null;
     if (connection?.connected) await connection.unsubscribe([entity.local_id]).catch(() => {});
-    if (removed) this.platform.events.publish("entity.deleted", { id });
+    if (removed) this.platform.events.publish("entity.deleted", { id, entity_id: id, entity_type: entity.entity_type });
     return removed;
   }
 
@@ -583,7 +583,13 @@ export class IntegrationManager {
         const localId = String(data.entity_id || data.id || "");
         if (localId) {
           for (const namespaceId of this.#namespacesForConnection(id)) {
-            this.platform.db.removeAvailableEntity(namespaceId, localEntityId(namespaceId, localId));
+            const local = localEntityId(namespaceId,localId);
+            this.platform.db.removeAvailableEntity(namespaceId,local);
+            const configured = this.platform.db.getConfiguredEntityByLocal(namespaceId,local);
+            if(configured) {
+              const updated=this.platform.db.updateEntityAttributes(configured.entity_id,{state:"UNAVAILABLE"});
+              this.platform.events.publish("entity.change",updated);
+            }
           }
           this.platform.events.publish("entity.removed", { integration_id: id, local_id: localId });
         }

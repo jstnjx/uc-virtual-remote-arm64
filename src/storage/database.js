@@ -754,6 +754,7 @@ export class PlatformDatabase {
       add(value.sensor?.sensor_id, "sensor");
       add(value.select?.select_id, "select");
       add(value.number?.number_id, "number");
+      add(value.webview?.webview_id || value.webview_id, "webview");
       add(value.slider?.entity_id, undefined);
       for (const item of Object.values(value)) visit(item);
     };
