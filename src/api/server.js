@@ -675,7 +675,7 @@ export class PlatformHttpServer {
     });
     response.write(`event: ready\ndata: ${JSON.stringify(this.platform.status())}\n\n`);
     const listener = (event) => {
-      response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
+      response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(redactWebviewPayload(event.data))}\n\n`);
     };
     this.platform.events.on("event", listener);
     const keepAlive = setInterval(() => response.write(": keepalive\n\n"), 20_000);
