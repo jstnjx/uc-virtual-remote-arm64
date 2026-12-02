@@ -20,6 +20,16 @@ const R = (method, path, resp, extra = {}) => ({ method, path, resp, ...extra })
 const LIST_QUERY = ["page", "limit", "sort", "order", "lang", "q", "in_group", "group_id", "kind"];
 
 export const WS_REST_MESSAGES = Object.freeze({
+  get_webviews: R("GET","/webviews","webviews",{list:"webviews",query:[...LIST_QUERY,"kind"]}),
+  get_webview_count: R("HEAD","/webviews","webview_count",{count:true,query:["kind","q"]}),
+  get_webview: R("GET","/webviews/{entity_id}","webview"),
+  create_webview: R("POST","/webviews","webview"),
+  update_webview: R("PATCH","/webviews/{entity_id}","webview"),
+  delete_webview: R("DELETE","/webviews/{entity_id}","result"),
+  delete_all_webviews: R("DELETE","/webviews","result"),
+  get_webview_cfg: R("GET","/cfg/webview","webview_cfg"),
+  set_webview_cfg: R("PATCH","/cfg/webview","webview_cfg"),
+  get_webview_button_presets: R("GET","/cfg/webview/button_presets","webview_button_presets"),
   // Activities
   get_activities: R("GET", "/activities", "activities", { list: "activities", query: LIST_QUERY }),
   get_activity_count: R("HEAD", "/activities", "activity_count", { count: true, query: ["in_group", "group_id", "q"] }),

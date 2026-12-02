@@ -1009,7 +1009,7 @@
   }
 
   function activityWidgetEntity(widget) {
-    const id = widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
+    const id = widget?.webview?.webview_id || widget?.webview_id || widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
     if (!id) return null;
     const direct = state.entities.get(String(id));
     if (direct) return direct;
@@ -1587,7 +1587,16 @@
     const label = String(widget?.text || nameOf(entity?.name, ""));
     const style = `grid-column:${placement.x + 1}/span ${placement.width};grid-row:${placement.y + 1}/span ${placement.height}`;
     let body = "";
-    if (type === "icon") {
+    if (type === "webview") {
+      const options=entity?.options||{};
+      let url;
+      try { url=new URL(options.url); } catch {}
+      const restricted=options.auth?.type&&options.auth.type!=="none" || options.cookies?.length || options.tls?.certificate_sha256 || options.tls?.allow_invalid_certificate;
+      if (url&&["http:","https:"].includes(url.protocol)&&!url.username&&!url.password&&!restricted) {
+        return `<div class="ucvr-sim-activity-widget" style="${style};padding:0"><iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="${escapeHtml(label||"Web view")}" src="${escapeHtml(url.href)}" style="border:0;width:100%;height:100%;background:#fff"></iframe></div>`;
+      }
+      body=`<span>${escapeHtml(restricted?"Native web view required":"Web view unavailable")}</span>`;
+    } else if (type === "icon") {
       body = `<span class="ucvr-sim-widget__icon">${iconMarkup({ icon: widget.icon, entity_type: "button" })}</span>`;
     } else if (type === "sensor") {
       const showLabel = widget?.sensor?.show_label !== false;

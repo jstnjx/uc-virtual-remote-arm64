@@ -383,6 +383,12 @@ export class IntegrationManager {
   async command(entityId, commandId, params = undefined) {
     const entity = this.platform.db.getConfiguredEntity(entityId);
     if (!entity) throw Object.assign(new Error(`Configured entity ${entityId} not found`), { status: 404 });
+    if (entity.entity_type === "webview") {
+      const cmd = String(commandId).replace(/^webview\./,"");
+      if (!["open","reload","clear_cache","clear_data"].includes(cmd)) throw Object.assign(new Error("Unsupported web view command"),{status:400});
+      if (!this.platform.webviewCommand) throw Object.assign(new Error("No web view UI connected"),{status:503});
+      return this.platform.webviewCommand({entity_id:entityId,entity_type:"webview",cmd_id:cmd,params});
+    }
     const definition = commandDefinition(entity, commandId);
     const driverCommandId = definition?.cmd_id || commandId;
     const completedParams = completeCommandParams(entity, definition, params);

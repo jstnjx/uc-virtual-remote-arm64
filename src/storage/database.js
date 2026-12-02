@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { displayName, jsonString, localEntityId, nowIso, parseJson, qualifiedEntityId, randomId, slug } from "../shared/util.js";
 import { entityCommandIds, normalizeButtonMappings } from "../core/device-metadata.js";
+import { mergeWebviewOptions } from "../core/webview.js";
 import { applyEntityOptionsUpdate, mergeDriverOptions, normalizeNumberItem, normalizeSliderItem, validateFeatureTarget } from "../core/entity-options.js";
 
 function bool(value) { return Boolean(Number(value)); }
@@ -626,7 +627,7 @@ export class PlatformDatabase {
       else patch[key] = value;
     }
     if (Object.prototype.hasOwnProperty.call(input, "options")) {
-      patch.options = applyEntityOptionsUpdate(existing, input.options);
+      patch.options = existing.entity_type === "webview" ? mergeWebviewOptions(existing.options, input.options, existing.integration_id === "uc_web.main") : applyEntityOptionsUpdate(existing, input.options);
     }
     if (Object.prototype.hasOwnProperty.call(input, "area")) patch.area = input.area;
     return this.updateConfiguredEntity(id, patch);

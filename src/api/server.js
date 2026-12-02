@@ -9,6 +9,7 @@ import { CORE_SERVICE, formatLogRecords, logBoots, logger, logServices, queryLog
 import { CoreWebSocketFacade } from "../core/websocket-facade.js";
 import { handleCurrentCoreRest } from "./core-rest-current.js";
 import { mergeUiBackground } from "../core/ui-background.js";
+import { createWebview, getWebview, updateWebview, deleteWebview, publicWebview, webviewKind, getWebviewConfig, setWebviewConfig, webviewButtonPresets, redactWebviewPayload } from "../core/webview.js";
 import { virtualBatteryStatus, virtualPowerModeStatus, virtualRestPowerStatus } from "../core/virtual-power.js";
 import { acceptWebSocketUpgrade, rejectWebSocketUpgrade } from "../protocol/websocket.js";
 import { convertIrCode } from "../core/ir-converter.js";
@@ -24,7 +25,7 @@ const MAX_BODY = 8 * 1024 * 1024;
 const MAX_CONFIGURATOR_ARCHIVE = 128 * 1024 * 1024;
 
 function json(response, status, payload, headers = {}) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(redactWebviewPayload(payload));
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
@@ -595,7 +596,7 @@ export class PlatformHttpServer {
       const coreApiPath = pathname.startsWith("/api/") ? pathname.slice(4) : null;
       if (coreApiPath && [
         "/auth", "/intg", "/entities", "/activities", "/macros", "/profiles",
-        "/activity_groups", "/remotes", "/docks", "/resources", "/cfg", "/system", "/ir"
+        "/activity_groups", "/remotes", "/webviews", "/docks", "/resources", "/cfg", "/system", "/ir"
       ].some((prefix) => coreApiPath === prefix || coreApiPath.startsWith(`${prefix}/`))) {
         // /api/resources predates the Core compatibility facade and is also used
         // by the local management UI. Keep management-token/open-local requests
@@ -613,7 +614,7 @@ export class PlatformHttpServer {
         return await this.#management(request, response, pathname, url);
       }
 
-      if (["/auth", "/intg", "/entities", "/activities", "/macros", "/profiles", "/activity_groups", "/remotes", "/docks", "/resources", "/cfg", "/system", "/ir"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+      if (["/auth", "/intg", "/entities", "/activities", "/macros", "/profiles", "/activity_groups", "/remotes", "/webviews", "/docks", "/resources", "/cfg", "/system", "/ir"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
         if (!this.#authenticated(request, false)) return json(response, 401, { error: "Unauthorized" });
         return await this.#compatibility(request, response, pathname, url);
       }
@@ -1159,6 +1160,28 @@ export class PlatformHttpServer {
     const integrations = () => visibleIntegrations(db.listIntegrations());
     let params;
 
+    if (pathname === "/webviews" && ["GET","HEAD"].includes(method)) {
+      let items=db.listConfiguredEntities().filter(e=>e.entity_type==="webview");
+      const kind=url.searchParams.get("kind"), q=(url.searchParams.get("q")||"").toLowerCase();
+      if(kind&&!["USER","EXTERNAL"].includes(kind)) return json(response,400,{code:"VALIDATION_ERROR",message:"Invalid kind"});
+      if(kind) items=items.filter(e=>webviewKind(e)===kind);
+      if(q) items=items.filter(e=>[e.entity_id,JSON.stringify(e.name),db.getIntegration(e.integration_id)?.name].some(v=>String(v||"").toLowerCase().includes(q)));
+      return method==="HEAD"?paginatedHead(response,items,url):paginated(response,items.map(e=>publicWebview(e,true)),url);
+    }
+    if(pathname==="/webviews"&&method==="POST") return json(response,201,publicWebview(createWebview(this.platform,await body(request))));
+    if(pathname==="/webviews"&&method==="DELETE"){
+      for(const e of db.listConfiguredEntities("uc_web.main")) if(e.entity_type==="webview") await deleteWebview(this.platform,e.entity_id);
+      return noContent(response);
+    }
+    const webviewMatch=match(pathname,"/webviews/:id");
+    if(webviewMatch){
+      if(method==="GET") return json(response,200,publicWebview(getWebview(this.platform,webviewMatch.id)));
+      if(method==="PATCH") return json(response,200,publicWebview(updateWebview(this.platform,webviewMatch.id,await body(request))));
+      if(method==="DELETE"){await deleteWebview(this.platform,webviewMatch.id);return noContent(response);}
+    }
+    if(pathname==="/cfg/webview"&&method==="GET") return json(response,200,getWebviewConfig(this.platform));
+    if(pathname==="/cfg/webview"&&method==="PATCH") return json(response,200,setWebviewConfig(this.platform,await body(request)));
+    if(pathname==="/cfg/webview/button_presets"&&method==="GET") return json(response,200,webviewButtonPresets());
     if (await handleCurrentCoreRest(this, request, response, pathname, url, { json, body, ok, multipartFile, text })) return;
 
     // Simulator settings are consumed by the patched official configurator,

@@ -113,6 +113,10 @@ function command(id, entityType, cmdId, name, features = [], params = undefined)
 }
 
 const COMMANDS = [
+  command("webview.open","webview","open","Open web view"),
+  command("webview.reload","webview","reload","Reload web view"),
+  command("webview.clear_cache","webview","clear_cache","Clear cache"),
+  command("webview.clear_data","webview","clear_data","Clear website data"),
   command("activity.start", "activity", "start", "Start", ["start"]),
   command("activity.on", "activity", "on", "Turn on", ["on_off"]),
   command("activity.off", "activity", "off", "Turn off", ["on_off"]),
@@ -254,6 +258,7 @@ export function entityCommandIds(entity) {
   const features = new Set(Array.isArray(entity.features) ? entity.features.map(String) : []);
   const always = new Set();
   if (type === "button") always.add("button.push");
+  if (type === "webview") for (const cmd of ["open","reload","clear_cache","clear_data"]) always.add("webview."+cmd);
   if (type === "select") {
     for (const id of ["select.select_option", "select.select_first", "select.select_last", "select.select_next", "select.select_previous"]) always.add(id);
   }

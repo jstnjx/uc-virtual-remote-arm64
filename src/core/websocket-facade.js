@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { redactWebviewPayload } from "./webview.js";
 import { localEntityId, nowIso, sha256 } from "../shared/util.js";
 import { entityCommandIds, entityCommandMetadata } from "./device-metadata.js";
 import { bridgeWebSocketMessage } from "./websocket-rest-bridge.js";
@@ -22,7 +23,7 @@ import {
 } from "./models.js";
 
 function send(peer, payload) {
-  if (peer.readyState === peer.constructor.OPEN) peer.send(JSON.stringify(payload));
+  if (peer.readyState === peer.constructor.OPEN) peer.send(JSON.stringify(redactWebviewPayload(payload)));
 }
 
 function response(peer, reqId, msg, data = undefined, code = 200) {
@@ -102,7 +103,7 @@ const CFG_MESSAGES = new Map([
 const EVENT_CHANNELS = Object.freeze([
   "all", "configuration", "entities", "entity_button", "entity_switch", "entity_climate", "entity_cover",
   "entity_light", "entity_media_player", "entity_sensor", "entity_activity", "entity_macro", "entity_remote",
-  "entity_select", "entity_number", "entity_ir_emitter", "entity_voice_assistant", "activity_groups", "backup_jobs", "integrations", "profiles", "emitters", "docks", "software_update", "power_mode", "battery_status",
+  "entity_select", "entity_number", "entity_ir_emitter", "entity_voice_assistant", "entity_webview", "activity_groups", "backup_jobs", "integrations", "profiles", "emitters", "docks", "software_update", "power_mode", "battery_status",
   "ambient_light", "wifi", "media", "assistant"
 ]);
 

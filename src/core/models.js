@@ -1,3 +1,5 @@
+import { redactWebviewOptions } from "./webview.js";
+
 function clean(value) {
   if (Array.isArray(value)) return value.map(clean);
   if (!value || typeof value !== "object") return value;
@@ -89,7 +91,7 @@ export function coreEntity(entity) {
     kind: entity.kind || entity.options?.kind,
     ir: entity.ir || entity.options?.ir,
     bt: entity.bt || entity.options?.bt,
-    options: entity.options,
+    options: entity.entity_type === "webview" ? redactWebviewOptions(entity.options) : entity.options,
     description: entity.description,
     attributes: entity.attributes || {},
     entities: entity.entities,
@@ -111,7 +113,7 @@ export function availableEntity(entity) {
     area: entity.area,
     device_class: entity.device_class,
     device_id: entity.device_id,
-    options: entity.options
+    options: entity.entity_type === "webview" ? redactWebviewOptions(entity.options) : entity.options
   }), entity.entity_type === "number" ? entity.options : null);
 }
 
