@@ -6,6 +6,7 @@ export class UiCommandDispatcher {
     this.pending=new Map();
     this.nextId=1;
   }
+  supports(type) { return [...this.clients].some(([peer,types])=>peer.readyState===peer.constructor.OPEN&&types.has(type)); }
   register(peer,info) {
     if(typeof info?.version!=="string"||!info.version.length||info.version.length>50||!Array.isArray(info.entity_types)) throw Object.assign(new Error("Invalid UI info"),{status:400});
     this.clients.set(peer,new Set(info.entity_types.filter(type=>type==="webview")));

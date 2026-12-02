@@ -1877,7 +1877,7 @@ export class PlatformHttpServer {
       const requestedId = String(input.page_id || input.id || "");
       const existing = requestedId ? db.getPage(requestedId) : null;
       if (existing && existing.profile_id !== params.profile) return json(response, 409, { code: "PROFILE_PAGE_CONFLICT", message: "Page ID already belongs to another profile" });
-      const value = db.savePage({ ...input, profile_id: params.profile });
+      const value = db.createProfilePage({ ...input, profile_id: params.profile });
       this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: params.profile, page_id: value.id, new_state: { page: corePage(value) } });
       return json(response, 201, corePage(value));
     }
@@ -1895,7 +1895,11 @@ export class PlatformHttpServer {
     if (params && method === "DELETE") {
       const existing = db.getGroup(params.group);
       if (!existing || existing.profile_id !== params.profile) return json(response, 404, { code: "NOT_FOUND", message: "Group does not belong to this profile" });
-      return db.deleteGroup(params.group) ? ok(response) : json(response, 404, { code: "NOT_FOUND", message: "Not found" });
+      const pages=db.listPages(params.profile).filter(p=>p.items.some(item=>item.group_id===params.group));
+      if(!db.deleteGroup(params.group)) return json(response,404,{code:"NOT_FOUND",message:"Not found"});
+      this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:params.profile,group_id:params.group});
+      for(const page of pages) this.platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:params.profile,page_id:page.id,new_state:{page:corePage(db.getPage(page.id))}});
+      return ok(response);
     }
     params = match(pathname, "/profiles/:profile/groups");
     if (params && method === "GET") return json(response, 200, db.listGroups(params.profile).map(coreGroup));
@@ -1906,7 +1910,14 @@ export class PlatformHttpServer {
       if (existing && existing.profile_id !== params.profile) return json(response, 409, { code: "PROFILE_GROUP_CONFLICT", message: "Group ID already belongs to another profile" });
       return json(response, 201, coreGroup(db.saveGroup({ ...input, profile_id: params.profile })));
     }
-    if (params && method === "DELETE") { db.deleteGroupsInProfile(params.profile); return ok(response); }
+    if (params && method === "DELETE") {
+      const ids=new Set(db.listGroups(params.profile).map(g=>g.id));
+      const pages=db.listPages(params.profile).filter(p=>p.items.some(item=>ids.has(item.group_id)));
+      db.deleteGroupsInProfile(params.profile);
+      for(const id of ids) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:params.profile,group_id:id});
+      for(const page of pages) this.platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:params.profile,page_id:page.id,new_state:{page:corePage(db.getPage(page.id))}});
+      return ok(response);
+    }
     params = match(pathname, "/profiles/:id");
     if (params && method === "GET") {
       const value = db.getProfile(params.id);
@@ -1915,16 +1926,19 @@ export class PlatformHttpServer {
     if (params && method === "PATCH") {
       const input = await body(request);
       const value = db.saveProfile({ ...input, id: params.id });
+      const removedPages=Array.isArray(input.pages)&&input.pages.length===0?db.listPages(params.id):[];
+      if(removedPages.length) db.deletePagesInProfile(params.id);
       if (Array.isArray(input.pages)) {
         input.pages.forEach((pageRef, index) => {
           const pageId = typeof pageRef === "object" && pageRef
             ? String(pageRef.page_id || pageRef.id || "")
             : String(pageRef || "");
           const page = pageId ? db.getPage(pageId) : null;
-          if (page && page.profile_id === params.id) db.savePage({ ...page, pos: index });
+          if (page && page.profile_id === params.id) db.savePage({ ...page, pos: index+1 });
         });
       }
       this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: value.id, new_state: { profile: coreProfile(value) } });
+      for(const page of removedPages) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:value.id,page_id:page.id});
       return json(response, 200, coreProfile(value));
     }
     if (params && method === "DELETE") return db.deleteProfile(params.id) ? ok(response) : json(response, 404, { code: "NOT_FOUND", message: "Not found" });

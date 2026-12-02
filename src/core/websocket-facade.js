@@ -114,6 +114,7 @@ export class CoreWebSocketFacade {
     this.peers = new Set();
     this.uiCommands = new UiCommandDispatcher();
     this.platform.webviewCommand = (data) => this.uiCommands.execute(data);
+    this.platform.webviewUiConnected = () => this.uiCommands.supports("webview");
     this.discovery = { active: false, drivers: [] };
   }
 
@@ -146,7 +147,9 @@ export class CoreWebSocketFacade {
     this.platform.events.on("event", eventListener);
     peer.on("message", (raw) => this.#message(client, raw));
     peer.on("close", () => {
+      const supported=this.uiCommands.supports("webview");
       this.uiCommands.detach(client.peer);
+      if(supported!==this.uiCommands.supports("webview")) this.#publishWebviewAvailability();
       this.peers.delete(client);
       this.platform.events.off("event", eventListener);
     });
@@ -246,6 +249,7 @@ export class CoreWebSocketFacade {
       case "set_ui_info": {
         if (!client.localUi) throw Object.assign(new Error("Local UI token required"),{status:403,errorCode:"FORBIDDEN"});
         this.uiCommands.register(peer,data);
+        this.#publishWebviewAvailability();
         return response(peer,id,"result",{});
       }
       case "get_event_channels": return response(peer, id, "event_channels", { channels: [...EVENT_CHANNELS] });
@@ -386,8 +390,11 @@ export class CoreWebSocketFacade {
       }
       case "update_profile": {
         const value = db.saveProfile(data);
+        const removedPages=Array.isArray(data.pages)&&!data.pages.length?db.listPages(value.id):[];
+        if(removedPages.length) db.deletePagesInProfile(value.id);
         if (Array.isArray(data.pages)) this.#reorderPages(value.id, data.pages);
         this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: value.id, new_state: { profile: coreProfile(value) } });
+        for(const page of removedPages) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:value.id,page_id:page.id});
         return response(peer, id, "profile", coreProfile(value));
       }
       case "delete_profile": {
@@ -409,7 +416,7 @@ export class CoreWebSocketFacade {
         return response(peer, id, "page", corePage(value));
       }
       case "add_page": {
-        const value = db.savePage(data);
+        const value = db.createProfilePage(data);
         this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: value.profile_id, page_id: value.id, new_state: { page: corePage(value) } });
         return response(peer, id, "page", corePage(value), 201);
       }
@@ -452,18 +459,19 @@ export class CoreWebSocketFacade {
         // same wire message name as delete_group. Distinguish the two by their
         // documented identifiers.
         if (data.profile_id && !data.group_id) {
-          db.deleteGroupsInProfile(data.profile_id);
-          this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: data.profile_id });
+          const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(data.profile_id)+"/groups",{});
+          if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
           return response(peer, id, "result", successMessage());
         }
-        const existing = db.getGroup(data.group_id);
-        if (!existing || !db.deleteGroup(data.group_id)) throw Object.assign(new Error(`Group ${data.group_id} not found`), { status: 404 });
-        this.platform.events.publish("profile.change", { event_type: "DELETE", profile_id: existing.profile_id, group_id: data.group_id });
+        const existing=db.getGroup(data.group_id);
+        if(!existing) throw Object.assign(new Error("Group not found"),{status:404});
+        const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(existing.profile_id)+"/groups/"+encodeURIComponent(existing.id),{});
+        if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
         return response(peer, id, "result", successMessage());
       }
       case "delete_groups_in_profile": {
-        db.deleteGroupsInProfile(data.profile_id);
-        this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: data.profile_id });
+        const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(data.profile_id)+"/groups",{});
+        if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
         return response(peer, id, "result", successMessage());
       }
 
@@ -879,6 +887,13 @@ export class CoreWebSocketFacade {
     }
   }
 
+  #publishWebviewAvailability() {
+    const connected=this.uiCommands.supports("webview");
+    for(const e of this.platform.db.listConfiguredEntities().filter(e=>e.entity_type==="webview")) {
+      const value=e.integration_id==="uc_web.main"?this.platform.db.updateEntityAttributes(e.entity_id,{state:connected?"ON":"UNAVAILABLE"}):e;
+      this.platform.events.publish("entity.change",{...value,attributes:{...value.attributes,state:connected?(value.attributes?.state||"ON"):"UNAVAILABLE"}});
+    }
+  }
   #allEntities() {
     return [
       ...this.platform.db.listConfiguredEntities(),
@@ -922,7 +937,7 @@ export class CoreWebSocketFacade {
         ? String(pageRef.page_id || pageRef.id || "")
         : String(pageRef || "");
       const page = pageId ? this.platform.db.getPage(pageId) : null;
-      if (page && page.profile_id === profileId) this.platform.db.savePage({ ...page, pos: index });
+      if (page && page.profile_id === profileId) this.platform.db.savePage({ ...page, pos: index+1 });
     });
   }
 

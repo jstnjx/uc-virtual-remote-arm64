@@ -156,7 +156,7 @@ export function createWebview(platform,input) {
   const options=mergeWebviewOptions(clone?.options||{},input.options||{});
   if (!db.getIntegration(WEBVIEW_OWNER)) db.saveIntegration({id:WEBVIEW_OWNER,driver_id:"uc_web",name:"Web Views",url:"virtual://webview",enabled:false,configured:true,driver_type:"INTERNAL",metadata:{internal:true,hidden:true}});
   const localId=crypto.randomUUID();
-  const entity={entity_id:localId,entity_type:"webview",name:input.name,icon:input.icon||"uc:globe",description:input.description,features:[],options,attributes:{state:"UNAVAILABLE"}};
+  const entity={entity_id:localId,entity_type:"webview",name:input.name,icon:input.icon||"uc:globe",description:input.description,features:[],options,attributes:{state:platform.webviewUiConnected?.()?"ON":"UNAVAILABLE"}};
   db.upsertAvailableEntity(WEBVIEW_OWNER,entity);
   const saved=db.configureEntity(WEBVIEW_OWNER,localId,entity);
   platform.events.publish("entity.created",publicWebview(saved));

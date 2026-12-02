@@ -866,8 +866,15 @@ export class PlatformDatabase {
   // a slider-capable feature with a bounded range (Core-API ui-widgets.md).
   #validateFeatureTargets(options = {}) {
     const lookup = (id) => this.getConfiguredEntity(id);
+    let webviews=0;
     for (const page of options.user_interface?.pages || []) {
       for (const item of page.items || []) {
+        if(item.type==="webview") {
+          const id=item.webview?.webview_id||item.webview_id;
+          if(++webviews>1 || !id || item.size.width<3 || item.size.height<3 || lookup(id)?.entity_type!=="webview") {
+            throw Object.assign(new Error("An activity may contain one web view widget of at least 3x3 with a configured web view entity"),{status:422,code:"VALIDATION_ERROR"});
+          }
+        }
         if (item.type !== "slider") continue;
         if (!item.slider?.entity_id) throw Object.assign(new Error("A slider item requires slider.entity_id"), { status: 422, code: "VALIDATION_ERROR" });
         validateFeatureTarget(item.slider, lookup(item.slider.entity_id));
@@ -1069,6 +1076,28 @@ export class PlatformDatabase {
     );
     return this.getPage(id);
   }
+  createProfilePage(input) {
+    const profileId=String(input.profile_id||"default");
+    const pages=this.listPages(profileId);
+    const explicit=input.page_id||input.id;
+    if(explicit&&this.getPage(slug(explicit,"page"))) throw Object.assign(new Error("Page identifier already exists"),{status:422,code:"VALIDATION_ERROR"});
+    const pos=input.pos===undefined?pages.length+1:Number(input.pos);
+    if(!Number.isInteger(pos)||pos<1) throw Object.assign(new Error("Page position must be 1-based"),{status:400,code:"VALIDATION_ERROR"});
+    const at=Math.min(pos-1,pages.length);
+    // Keep existing legacy storage positions stable outside the public create path.
+    const id=explicit||randomId("page-");
+    this.db.exec("SAVEPOINT create_profile_page");
+    try {
+      pages.splice(at,0,{id});
+      for(let i=0;i<pages.length;i++) if(i!==at) this.db.prepare("UPDATE pages SET sort_order=? WHERE id=?").run(i+1,pages[i].id);
+      const value=this.savePage({...input,id,profile_id:profileId,pos:at+1});
+      this.db.exec("RELEASE create_profile_page");
+      return value;
+    } catch(error) {
+      this.db.exec("ROLLBACK TO create_profile_page; RELEASE create_profile_page");
+      throw error;
+    }
+  }
   deletePage(id) { return this.db.prepare("DELETE FROM pages WHERE id=?").run(id).changes > 0; }
   deletePagesInProfile(profileId) { return this.db.prepare("DELETE FROM pages WHERE profile_id=?").run(profileId).changes; }
 
@@ -1105,8 +1134,25 @@ export class PlatformDatabase {
       existing?.created_at || timestamp, timestamp);
     return this.getGroup(id);
   }
-  deleteGroup(id) { return this.db.prepare("DELETE FROM profile_groups WHERE id=?").run(id).changes > 0; }
-  deleteGroupsInProfile(profileId) { return this.db.prepare("DELETE FROM profile_groups WHERE profile_id=?").run(profileId).changes; }
+  removeGroupReferences(profileId,groupIds) {
+    const ids=new Set(groupIds);
+    const changed=[];
+    for(const page of this.listPages(profileId)) {
+      const items=page.items.filter(item=>!ids.has(item.group_id));
+      if(items.length!==page.items.length) changed.push(this.savePage({...page,items:items.map((item,pos)=>({...item,pos}))}));
+    }
+    return changed;
+  }
+  deleteGroup(id) {
+    const group=this.getGroup(id);
+    if(!group)return false;
+    this.removeGroupReferences(group.profile_id,[id]);
+    return this.db.prepare("DELETE FROM profile_groups WHERE id=?").run(id).changes > 0;
+  }
+  deleteGroupsInProfile(profileId) {
+    this.removeGroupReferences(profileId,this.listGroups(profileId).map(group=>group.id));
+    return this.db.prepare("DELETE FROM profile_groups WHERE profile_id=?").run(profileId).changes;
+  }
 
   listActivityGroups() {
     return this.db.prepare("SELECT * FROM activity_groups ORDER BY name COLLATE NOCASE").all().map((row) => ({
