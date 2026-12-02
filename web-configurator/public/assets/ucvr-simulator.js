@@ -72,7 +72,8 @@
     entityControlOpening: false,
     entityControlClosing: false,
     controlEntity: null,
-    controlFeatureIndex: 0
+    controlFeatureIndex: 0,
+    fullscreenWebview: null, webviewSocket:null, webviewRefreshTimer:null
   };
   const boundScreenElements = new WeakMap();
 
@@ -719,6 +720,64 @@
     renderScreen();
   }
 
+  function webviewAddress(entity) {
+    const o=entity?.options||{};
+    let url;try{url=new URL(o.url);}catch{return null;}
+    if(!["http:","https:"].includes(url.protocol)||url.username||url.password)return null;
+    if((o.auth?.type&&o.auth.type!=="none")||o.cookies?.length||o.tls?.certificate_sha256||o.tls?.allow_invalid_certificate||o.device_api||!["default",undefined].includes(o.user_agent))return null;
+    return url.href;
+  }
+  function frameMarkup(entity, zoom, interactive=true) {
+    const address=webviewAddress(entity);
+    if(!address)return '<span class="ucvr-webview-unavailable">Native Web View required for this configuration</span>';
+    const factor=Math.min(4,Math.max(.25,Number(zoom)||100)/100);
+    const color=/^#[0-9a-f]{6}$/i.test(entity.options?.background_color||"")?entity.options.background_color:"#ffffff";
+    return `<iframe data-webview-frame="${escapeHtml(idOf(entity))}" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="${escapeHtml(nameOf(entity.name,"Web View"))}" src="${escapeHtml(address)}" style="border:0;width:${100/factor}%;height:${100/factor}%;transform:scale(${factor});transform-origin:top left;background:${color};pointer-events:${interactive?"auto":"none"}"></iframe>`;
+  }
+  function closeFullscreenWebview() {
+    clearInterval(state.webviewRefreshTimer);state.webviewRefreshTimer=null;
+    state.fullscreenWebview=null;
+    display?.querySelector("[data-webview-fullscreen]")?.remove();
+    renderScreen();
+  }
+  function reloadFrame(id) {
+    for(const frame of display.querySelectorAll("iframe[data-webview-frame]"))if(frame.dataset.webviewFrame===id)frame.src=frame.getAttribute("src");
+  }
+  async function showFullscreenWebview(entity) {
+    if(!entity||!webviewAddress(entity))throw new Error("This Web View requires the native runtime or an accessible HTTP(S) URL.");
+    if(state.fullscreenWebview)closeFullscreenWebview();
+    const id=idOf(entity),o=entity.options||{},effective={...o,...o.user};
+    state.fullscreenWebview={id,entity};
+    const panel=document.createElement("section");panel.dataset.webviewFullscreen="true";panel.className="ucvr-webview-fullscreen";
+    panel.innerHTML=`<header><button type="button" data-webview-close aria-label="Close">×</button><strong>${escapeHtml(nameOf(entity.name,"Web View"))}</strong><button type="button" data-webview-reload aria-label="Reload">↻</button></header><div class="ucvr-webview-viewport">${frameMarkup(entity,effective.zoom)}</div>`;
+    panel.querySelector("[data-webview-close]").addEventListener("click",closeFullscreenWebview);
+    panel.querySelector("[data-webview-reload]").addEventListener("click",()=>reloadFrame(id));
+    display.appendChild(panel);
+    if(Number(effective.reload_interval)>=10)state.webviewRefreshTimer=setInterval(()=>reloadFrame(id),Number(effective.reload_interval)*1000);
+  }
+  function syncWebviewSocket() {
+    if(!state.open){state.webviewSocket?.close();state.webviewSocket=null;if(state.fullscreenWebview)closeFullscreenWebview();return;}
+    if(state.webviewSocket&&state.webviewSocket.readyState<2)return;
+    const url=new URL(SESSION_BASE+"/ws",location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
+    const socket=new WebSocket(url);state.webviewSocket=socket;
+    socket.onopen=()=>socket.send(JSON.stringify({kind:"req",id:1,msg:"set_simulator_ui_info",msg_data:{version:"browser-simulator",entity_types:["webview"]}}));
+    socket.onmessage=async({data})=>{
+      let m;try{m=JSON.parse(data);}catch{return;}
+      if(m.kind!=="req"||m.msg!=="entity_command")return;
+      let code=200,msg_data={};
+      try{
+        const command=m.msg_data||{};
+        if(!state.open)throw Object.assign(new Error("Simulator is not visible"),{status:503});
+        if(command.cmd_id==="open"){
+          const entity=await request("/webviews/"+encodeURIComponent(command.entity_id));
+          await showFullscreenWebview(entity);
+        } else if(command.cmd_id==="reload"){reloadFrame(command.entity_id);}
+        else throw Object.assign(new Error("Clearing website data requires the native runtime"),{status:501});
+      }catch(e){code=e.status||503;msg_data={code:"ERROR",message:e.message};}
+      if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({kind:"resp",req_id:m.id,msg:"result",code,msg_data}));
+    };
+    socket.onclose=()=>{if(state.webviewSocket===socket)state.webviewSocket=null;};
+  }
   async function activateCurrentItem() {
     const item = screenItems(displayedScreen())[displayedSelection()];
     if (!item) return;
@@ -742,6 +801,7 @@
       openEntityControl(item.data);
       return;
     }
+    if (entityType === "webview") { try { await showFullscreenWebview(await request("/webviews/"+encodeURIComponent(item.id))); } catch(error){toast(error.message,true);} return; }
     if (entityType === "remote") {
       let remote = item.data;
       if (!entityScreens(remote).length) {
@@ -841,6 +901,7 @@
   }
 
   async function pressButton(button, press = "short") {
+    if(state.fullscreenWebview){if(["BACK","HOME"].includes(button))closeFullscreenWebview();else if(button==="PLAY")reloadFrame(state.fullscreenWebview.id);return;}
     if (state.busy) return;
     const command = commandFromMapping(mappingFor(button), press);
     if (command?.cmd_id) {
@@ -1589,13 +1650,9 @@
     let body = "";
     if (type === "webview") {
       const options=entity?.options||{};
-      let url;
-      try { url=new URL(options.url); } catch {}
-      const restricted=options.auth?.type&&options.auth.type!=="none" || options.cookies?.length || options.tls?.certificate_sha256 || options.tls?.allow_invalid_certificate;
-      if (url&&["http:","https:"].includes(url.protocol)&&!url.username&&!url.password&&!restricted) {
-        return `<div class="ucvr-sim-activity-widget" style="${style};padding:0"><iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="${escapeHtml(label||"Web view")}" src="${escapeHtml(url.href)}" style="border:0;width:100%;height:100%;background:#fff"></iframe></div>`;
-      }
-      body=`<span>${escapeHtml(restricted?"Native web view required":"Web view unavailable")}</span>`;
+      const interactive=widget.webview?.interactive!==false;
+      const zoom=widget.webview?.zoom??options.user?.zoom??options.zoom??100;
+      return `<div class="ucvr-sim-activity-widget ucvr-webview-widget" style="${style};padding:0">${frameMarkup(entity,zoom,interactive)}${!interactive?'<button type="button" class="ucvr-webview-open" data-open-webview="'+escapeHtml(idOf(entity))+'" aria-label="Open Web View"></button>':""}</div>`;
     } else if (type === "icon") {
       body = `<span class="ucvr-sim-widget__icon">${iconMarkup({ icon: widget.icon, entity_type: "button" })}</span>`;
     } else if (type === "sensor") {
@@ -1768,6 +1825,7 @@
   }
 
   function bindScreenEvents() {
+    for(const button of display.querySelectorAll("[data-open-webview]"))bindOnce(button,"webview-open",()=>button.addEventListener("click",async()=>{try{await showFullscreenWebview(await request("/webviews/"+encodeURIComponent(button.dataset.openWebview)));}catch(e){toast(e.message,true);}}));
     for (const image of display.querySelectorAll("img")) {
       bindOnce(image, "error", () => image.addEventListener("error", () => {
         image.closest(".selected-icon")?.remove();
@@ -1996,7 +2054,7 @@
   }
 
   function renderScreen() {
-    if (!display) return;
+    if (!display || state.fullscreenWebview) return;
     const previousScrollTop = display.querySelector(".remote-controller__display__list")?.scrollTop || 0;
     const marqueeState = captureMediaMarquees();
     if (state.selectInteraction) {
@@ -2220,6 +2278,7 @@
     const entering = nextOpen && !state.open;
     const changed = nextOpen !== state.open;
     state.open = nextOpen;
+    syncWebviewSocket();
     applyIntegratedPageVisibility();
     updateSimulatorLayout();
     if (state.open && (forceRefresh || changed || !state.lastRefresh)) {
@@ -2451,6 +2510,7 @@
         @media(max-width:992px){.ucvr-sim-page__tools{align-items:flex-start}.ucvr-sim-remote-zone{border-radius:.75rem}.ucvr-sim-mapping-panel{min-width:16rem;width:46%;flex-basis:46%;margin-left:.75rem;border-radius:.75rem}}
     @media(max-width:700px){.ucvr-sim-mapping-panel{min-width:12rem;width:43%;flex-basis:43%;margin-left:.5rem}.ucvr-sim-mapping-panel .button-list__item__base{min-width:6rem}.ucvr-sim-mapping-panel .button-list__item__name{font-size:.72rem}.ucvr-sim-mapping-panel .button-press__command{font-size:.68rem}}
   `;
+  style.textContent += ".ucvr-webview-fullscreen{position:absolute;inset:0;z-index:90;background:#000;display:flex;flex-direction:column;overflow:hidden}.ucvr-webview-fullscreen header{display:flex;align-items:center;gap:.5rem;padding:.45rem;color:#fff}.ucvr-webview-fullscreen header strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ucvr-webview-fullscreen header button{border:0;background:#333;color:#fff;border-radius:.35rem;padding:.4rem .7rem}.ucvr-webview-viewport,.ucvr-webview-widget{position:relative;overflow:hidden;min-height:0;flex:1}.ucvr-webview-open{position:absolute;inset:0;border:0;background:transparent}.ucvr-webview-unavailable{padding:.5rem;text-align:center}";
   document.head.appendChild(style);
 
   let eventRefreshTimer = null;
@@ -2503,7 +2563,7 @@
 
   syncPageState(true);
   setInterval(updateMediaProgressRealtime, 250);
-  setInterval(() => { if (state.open) { state.lastRefresh = 0; refresh(); } }, 2500);
+  setInterval(() => { if (state.open) { syncWebviewSocket(); state.lastRefresh = 0; refresh(); } }, 2500);
   setInterval(() => {
     if (!state.open) return;
     if (state.updatesPaused) {

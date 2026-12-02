@@ -131,6 +131,7 @@ export class CoreWebSocketFacade {
       token,
       administrator: preAuthenticated || this.#adminToken(token),
       localUi: Boolean(token && this.platform.coreToken && token === this.platform.coreToken),
+      simulatorUi: preAuthenticated,
       channels: new Set(),
       subscriptionsExplicit: false
     };
@@ -147,9 +148,8 @@ export class CoreWebSocketFacade {
     this.platform.events.on("event", eventListener);
     peer.on("message", (raw) => this.#message(client, raw));
     peer.on("close", () => {
-      const supported=this.uiCommands.supports("webview");
       this.uiCommands.detach(client.peer);
-      if(supported!==this.uiCommands.supports("webview")) this.#publishWebviewAvailability();
+      if(client.localUi || client.simulatorUi) this.#publishWebviewAvailability();
       this.peers.delete(client);
       this.platform.events.off("event", eventListener);
     });
@@ -186,7 +186,7 @@ export class CoreWebSocketFacade {
     let message;
     try { message = JSON.parse(raw.toString()); }
     catch { return; }
-    if (message.kind === "resp" && client.authenticated && client.localUi) { this.uiCommands.receive(client.peer,message); return; }
+    if (message.kind === "resp" && client.authenticated && (client.localUi || client.simulatorUi)) { this.uiCommands.receive(client.peer,message); return; }
     if (message.kind !== "req" || !Number.isInteger(Number(message.id)) || !message.msg) return;
     const id = Number(message.id);
     const data = message.msg_data && typeof message.msg_data === "object" ? message.msg_data : {};
@@ -248,7 +248,13 @@ export class CoreWebSocketFacade {
       case "ping": return response(peer, id, "pong", data);
       case "set_ui_info": {
         if (!client.localUi) throw Object.assign(new Error("Local UI token required"),{status:403,errorCode:"FORBIDDEN"});
-        this.uiCommands.register(peer,data);
+        this.uiCommands.register(peer,data,{priority:10});
+        this.#publishWebviewAvailability();
+        return response(peer,id,"result",{});
+      }
+      case "set_simulator_ui_info": {
+        if (!client.simulatorUi) throw Object.assign(new Error("Authenticated configurator session required"),{status:403,errorCode:"FORBIDDEN"});
+        this.uiCommands.register(peer,data,{priority:0});
         this.#publishWebviewAvailability();
         return response(peer,id,"result",{});
       }

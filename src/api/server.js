@@ -426,6 +426,9 @@ export class PlatformHttpServer {
     if (!["/ws", "/configurator/ws"].includes(url.pathname)) {
       return rejectWebSocketUpgrade(socket, 404, "Not Found");
     }
+    // Session cookies alone must not authorize cross-origin browser sockets.
+    const origin=request.headers.origin;
+    if(origin) { let allowed=false; try { const host=new URL(origin).host; allowed=host===request.headers.host; } catch {} if(!allowed) return rejectWebSocketUpgrade(socket,403,"Forbidden"); }
     const peer = acceptWebSocketUpgrade(request, socket, head);
     if (!peer) return;
     const authorization = String(request.headers.authorization || "");
