@@ -6,19 +6,21 @@ export class UiCommandDispatcher {
     this.pending=new Map();
     this.nextId=1;
   }
-  supports(type) { return [...this.clients].some(([peer,types])=>peer.readyState===peer.constructor.OPEN&&types.has(type)); }
-  register(peer,info) {
+  supports(type) { return [...this.clients].some(([peer,client])=>peer.readyState===peer.constructor.OPEN&&client.types.has(type)); }
+  register(peer,info,{priority=0}={}) {
     if(typeof info?.version!=="string"||!info.version.length||info.version.length>50||!Array.isArray(info.entity_types)) throw Object.assign(new Error("Invalid UI info"),{status:400});
-    this.clients.set(peer,new Set(info.entity_types.filter(type=>type==="webview")));
+    this.clients.set(peer,{priority,version:info.version,types:new Set(info.entity_types.filter(type=>type==="webview"))});
   }
+  nativeVersion() { return [...this.clients].reverse().find(([peer,client])=>peer.readyState===peer.constructor.OPEN&&client.priority>0)?.[1].version || null; }
   detach(peer) {
-    this.clients.delete(peer);
+    const registered=this.clients.delete(peer);
     for(const [id,p] of this.pending) if(p.peer===peer) {
       this.pending.delete(id);clearTimeout(p.timer);p.reject(Object.assign(new Error("UI disconnected"),{status:503}));
     }
+    return registered;
   }
   execute(data) {
-    const peer=[...this.clients].reverse().find(([p,types])=>p.readyState===p.constructor.OPEN&&types.has(data.entity_type))?.[0];
+    const peer=[...this.clients].reverse().sort((a,b)=>b[1].priority-a[1].priority).find(([p,client])=>p.readyState===p.constructor.OPEN&&client.types.has(data.entity_type))?.[0];
     if(!peer) return Promise.reject(Object.assign(new Error("No capable UI connected"),{status:503}));
     const id=this.nextId++;
     return new Promise((resolve,reject)=>{

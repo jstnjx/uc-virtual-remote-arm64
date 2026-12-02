@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WebviewManager from "@/components/ui/WebviewManager.vue";
 import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useTranslation } from "i18next-vue";
@@ -395,6 +396,7 @@ onMounted(async () => {
         })
       }}
     </p>
+    <WebviewManager v-if="activeTab.value === 'all'" />
     <div class="page-devices__body">
       <BaseEntityList
         v-if="!init"

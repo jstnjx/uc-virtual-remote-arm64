@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CurrentUiEditor from "@/components/ui/CurrentUiEditor.vue";
 import { computed, ref, useTemplateRef, watch } from "vue";
 
 import { FlashMessageInfoStatus } from "@/types/enums";
@@ -269,6 +270,7 @@ async function fetchData() {
               v-show="activeTab != 'button-mapping'"
               class="er-interfaces__list__tab"
             >
+              <CurrentUiEditor :entity-id="remoteId" entity-type="remote" @updated="updateRemote" />
               <PageList
                 ref="elRemotePageList"
                 :entity="remote || {}"

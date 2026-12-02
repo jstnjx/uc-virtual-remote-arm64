@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CurrentUiEditor from "@/components/ui/CurrentUiEditor.vue";
 import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 
 import { FlashMessageInfoStatus } from "@/types/enums";
@@ -274,6 +275,7 @@ onMounted(() => {
               v-show="activeTab != 'button-mapping'"
               class="ea-interfaces__list__tab"
             >
+              <CurrentUiEditor :entity-id="activityId" entity-type="activity" @updated="updateActivity" />
               <PageList
                 ref="elActiPageList"
                 :entity="activity || {}"

@@ -605,6 +605,7 @@ export class PlatformDatabase {
     const existing = this.getConfiguredEntity(id);
     if (!existing) return null;
     const metadata = { ...existing, ...patch, entity_id: id, integration_id: existing.integration_id };
+    if(existing.entity_type==="remote" && metadata.options?.user_interface?.pages?.some(page=>(page.items||page.gridCommands||[]).some(item=>item.type==="webview"))) throw Object.assign(new Error("Web View widgets are only supported in activities"),{status:400,code:"VALIDATION_ERROR"});
     const name = displayName(patch.name || existing.name, existing.display_name || id);
     this.db.prepare("UPDATE configured_entities SET name=?,icon=?,metadata_json=?,updated_at=? WHERE id=?")
       .run(name, patch.icon ?? existing.icon ?? null, jsonString(metadata), nowIso(), id);
@@ -871,8 +872,8 @@ export class PlatformDatabase {
       for (const item of page.items || []) {
         if(item.type==="webview") {
           const id=item.webview?.webview_id||item.webview_id;
-          if(++webviews>1 || !id || item.size.width<3 || item.size.height<3 || lookup(id)?.entity_type!=="webview") {
-            throw Object.assign(new Error("An activity may contain one web view widget of at least 3x3 with a configured web view entity"),{status:422,code:"VALIDATION_ERROR"});
+          if(++webviews>1 || !id || item.size.width<3 || item.size.height<3 || lookup(id)?.entity_type!=="webview" || (item.webview?.zoom!==undefined&&(!Number.isInteger(item.webview.zoom)||item.webview.zoom<25||item.webview.zoom>400)) || (item.webview?.interactive!==undefined&&typeof item.webview.interactive!=="boolean")) {
+            throw Object.assign(new Error("An activity may contain one web view widget of at least 3x3 with a configured web view entity"),{status:400,code:"VALIDATION_ERROR"});
           }
         }
         if (item.type !== "slider") continue;

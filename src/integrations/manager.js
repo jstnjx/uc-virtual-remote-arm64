@@ -3,6 +3,7 @@ import { discoverIntegrations } from "./mdns.js";
 import { displayName, localEntityId, qualifiedEntityId, sleep } from "../shared/util.js";
 import { logger } from "../shared/logger.js";
 import { entityCommandMetadata } from "../core/device-metadata.js";
+import { normalizeDriverWebviewEntity } from "../core/webview.js";
 import { clampNumber, driverOptions, mergeDriverOptions, numberOptions } from "../core/entity-options.js";
 
 const log = logger("integration-manager");
@@ -296,7 +297,9 @@ export class IntegrationManager {
     const namespaceId = String(id);
     this.ensureIntegrationNamespace(namespaceId);
     const connection = await this.#connection(namespaceId);
-    const entities = await connection.getAvailableEntities();
+    const incoming = await connection.getAvailableEntities();
+    const entities=[];
+    for(const entity of incoming||[]) { try {entities.push(normalizeDriverWebviewEntity(entity));} catch(error){log.warn("Ignoring invalid driver Web View:",error.message);} }
     const stored = this.platform.db.replaceAvailableEntities(namespaceId, entities);
     this.platform.events.publish("entities.available", { integration_id: namespaceId, count: stored.length });
     for (const entity of entities || []) this.#applyDriverDefinition(namespaceId, entity);
@@ -569,8 +572,8 @@ export class IntegrationManager {
         this.#applyState(id, data);
         break;
       case "entity_available": {
-        const entity = data.entity || data;
         try {
+          const entity=normalizeDriverWebviewEntity(data.entity||data);
           for (const namespaceId of this.#namespacesForConnection(id)) {
             const stored = this.platform.db.upsertAvailableEntity(namespaceId, entity);
             this.platform.events.publish("entity.available", stored);
