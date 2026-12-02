@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import ApiConnection from "@/api";
+import ScrollableEditorModal from "@/components/ui/ScrollableEditorModal.vue";
 type Options = { url?: string; editable?: boolean; auth?: Record<string, unknown>; tls?: Record<string, unknown>; cookies?: Record<string, unknown>[]; zoom?: number; background_color?: string; user_agent?: string; reload_interval?: number; show_navigation?: boolean; device_api?: boolean; user?: Record<string, unknown>; buttons?: Record<string, unknown> };
 type Webview = { entity_id: string; name: Record<string,string>; options: Options };
 const open=ref(false), busy=ref(false), error=ref(""), items=ref<Webview[]>([]);
@@ -9,7 +10,8 @@ const rest=ApiConnection.rest();
 async function action(work:()=>Promise<void>){busy.value=true;error.value="";try{await work();}catch(e){const x=e as {response?:{data?:{message?:string}};message?:string};error.value=x.response?.data?.message||x.message||"Request failed";}finally{busy.value=false;}}
 async function load(){const results:Webview[]=[]; for(let page=1;page<=10;page++){const res=await rest.request<Webview[]>({url:"/api/webviews",params:{page,limit:100}});results.push(...res.data);if(res.data.length<100)break;}items.value=results;}
 function reset(){selected.value=null;name.value="";url.value="";authType.value="none";username.value="";headerName.value="";secret.value="";fingerprint.value="";allowInvalid.value=false;zoom.value=100;reload.value=0;navigation.value=false;deviceApi.value=false;color.value="#FFFFFF";agent.value="default";cookies.value="[]";buttons.value="{}";}
-async function toggle(){open.value=!open.value;if(open.value)await action(async()=>{await load();reset();});}
+async function toggle(){if(open.value)return;globalOpen.value=false;reset();open.value=true;await action(load);}
+function close(){open.value=false;globalOpen.value=false;error.value="";}
 async function edit(id:string){await action(async()=>{const {data}=await rest.request<Webview>({url:"/api/webviews/"+encodeURIComponent(id)});const o=data.options;selected.value=data;name.value=data.name?.en||Object.values(data.name||{})[0]||"";url.value=o.url||"";authType.value=String(o.auth?.type||"none");username.value=String(o.auth?.username||"");headerName.value=String(o.auth?.header_name||"");secret.value="";fingerprint.value=String(o.tls?.certificate_sha256||"");allowInvalid.value=Boolean(o.tls?.allow_invalid_certificate);zoom.value=Number(o.user?.zoom??o.zoom??100);reload.value=Number(o.user?.reload_interval??o.reload_interval??0);navigation.value=Boolean(o.user?.show_navigation??o.show_navigation);deviceApi.value=Boolean(o.device_api);color.value=o.background_color||"#FFFFFF";agent.value=o.user_agent||"default";cookies.value=JSON.stringify(o.cookies||[],null,2);buttons.value=JSON.stringify(o.editable===false?o.user?.buttons||{}:o.buttons||{},null,2);});}
 async function save(){await action(async()=>{const external=selected.value?.options.editable===false;
 const display={zoom:zoom.value,reload_interval:reload.value,show_navigation:navigation.value,buttons:JSON.parse(buttons.value)};
@@ -28,21 +30,27 @@ async function preset(target:"entity"|"global", id:string){await action(async()=
 </script>
 <template>
   <section class="webview-manager">
-    <button class="button button--secondary" type="button" @click="toggle"><i class="fa-light fa-globe"></i> Web Views {{open?'−':'+'}}</button>
-    <div v-if="open" class="webview-manager__panel">
-      <div class="webview-manager__toolbar"><h3>Web Views</h3><button class="button button--secondary" @click="reset">New</button><button class="button button--secondary" @click="openGlobal">Global settings</button></div>
-      <p v-if="error" role="alert" class="webview-manager__error">{{error}}</p>
-      <form v-if="globalOpen" class="webview-manager__form" @submit.prevent="saveGlobal">
+    <button class="button button--secondary" type="button" :aria-expanded="open" @click="toggle"><i class="fa-light fa-globe"></i> Web Views</button>
+    <ScrollableEditorModal name="webview-manager" :show="open" :busy="busy" :title="globalOpen ? 'Global Web View settings' : 'Web Views'" @close="close">
+      <div class="webview-manager__panel">
+      <div class="webview-manager__toolbar">
+        <button v-if="globalOpen" type="button" class="button button--secondary" @click="openGlobal">Back to Web Views</button>
+        <template v-else>
+          <button type="button" class="button button--secondary" @click="reset">New Web View</button>
+          <button type="button" class="button button--secondary" @click="openGlobal">Global settings</button>
+        </template>
+      </div>
+      <form v-if="globalOpen" id="webview-global-form" class="webview-manager__form" @submit.prevent="saveGlobal">
         <h4>Global Web View settings</h4>
         <label><input type="checkbox" v-model="globalInvalid"> Allow invalid certificates (unsafe)</label>
         <label>Color scheme<select v-model="scheme"><option>dark</option><option>light</option></select></label>
         <label>Website data<select v-model="websiteData"><option value="keep">Keep</option><option value="clear_cache_on_close">Clear cache on close</option><option value="clear_all_on_close">Clear all on close</option></select></label>
         <label>Button actions (JSON)<textarea v-model="globalButtons" rows="4"/></label>
         <div class="webview-manager__toolbar"><button type="button" class="button button--secondary" @click="preset('global','web_view_functions')">Navigation preset</button><button type="button" class="button button--secondary" @click="preset('global','page_keys')">Page keys</button></div>
-        <button class="button button--primary" :disabled="busy">Save global settings</button>
       </form>
-      <div class="webview-manager__list"><button v-for="item in items" :key="item.entity_id" class="button button--secondary" :aria-pressed="selected?.entity_id===item.entity_id" @click="edit(item.entity_id)">{{item.name?.en||item.entity_id}} · {{item.options.editable===false?'Integration':'User'}}</button></div>
-      <form class="webview-manager__form" @submit.prevent="save">
+      <template v-else>
+      <div class="webview-manager__list" aria-label="Existing Web Views"><button v-for="item in items" :key="item.entity_id" class="button button--secondary" :aria-pressed="selected?.entity_id===item.entity_id" @click="edit(item.entity_id)">{{item.name?.en||item.entity_id}} · {{item.options.editable===false?'Integration':'User'}}</button></div>
+      <form id="webview-entity-form" class="webview-manager__form" @submit.prevent="save">
         <h4>{{selected?'Edit Web View':'Create Web View'}}</h4>
         <label>Name<input v-model="name" required></label>
         <template v-if="selected?.options.editable!==false">
@@ -63,12 +71,47 @@ async function preset(target:"entity"|"global", id:string){await action(async()=
         <label><input type="checkbox" v-model="navigation"> Show navigation</label>
         <label>Button actions (JSON)<textarea v-model="buttons" rows="4"/></label>
         <div class="webview-manager__toolbar"><button type="button" class="button button--secondary" @click="preset('entity','web_view_functions')">Navigation preset</button><button type="button" class="button button--secondary" @click="preset('entity','page_keys')">Page keys</button></div>
-        <div class="webview-manager__toolbar"><button class="button button--primary" :disabled="busy">Save</button><button v-if="selected?.options.editable" type="button" class="button button--secondary" :disabled="busy" @click="clone">Clone</button><button v-if="selected?.options.editable" type="button" class="button button--secondary" :disabled="busy" @click="remove">Delete</button></div>
         <small>Authentication, TLS exceptions and device API are applied by the native UI, not an ordinary browser iframe.</small>
       </form>
-    </div>
+      </template>
+      </div>
+      <template #footer>
+        <p v-if="error" role="alert" class="webview-manager__error">{{error}}</p>
+        <div class="webview-manager__footer">
+          <button v-if="globalOpen" type="submit" form="webview-global-form" class="button button--primary" :disabled="busy">Save global settings</button>
+          <template v-else>
+            <button type="submit" form="webview-entity-form" class="button button--primary" :disabled="busy">Save</button>
+            <button v-if="selected?.options.editable" type="button" class="button button--secondary" :disabled="busy" @click="clone">Clone</button>
+            <button v-if="selected?.options.editable" type="button" class="button button--secondary" :disabled="busy" @click="remove">Delete</button>
+          </template>
+          <button type="button" class="button button--tertiary" :disabled="busy" @click="close">Close</button>
+        </div>
+      </template>
+    </ScrollableEditorModal>
   </section>
 </template>
 <style scoped>
-.webview-manager{margin:1rem 0}.webview-manager__panel{padding:1rem;border:1px solid currentColor;border-radius:.5rem}.webview-manager__toolbar,.webview-manager__list{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}.webview-manager__form{display:grid;gap:.65rem;max-width:48rem;padding:1rem 0}.webview-manager__form label{display:grid;gap:.3rem}.webview-manager__form label:has(input[type=checkbox]){display:flex;align-items:center}.webview-manager__form input:not([type=checkbox]),.webview-manager__form textarea,.webview-manager__form select{width:100%;padding:.55rem;border:1px solid #7778;border-radius:.35rem;background:transparent;color:inherit;font:inherit}.webview-manager__form option{color:#222;background:#fff}.webview-manager__error{color:#e77b7b}
+.webview-manager { position: relative; flex: 0 0 auto; min-width: 0; margin: .5rem 0 1rem; }
+.webview-manager__panel { width: 100%; min-width: 0; }
+.webview-manager__toolbar, .webview-manager__list, .webview-manager__footer { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.webview-manager__toolbar, .webview-manager__list { margin: .5rem 0; }
+.webview-manager__list { max-height: 12rem; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; align-content: flex-start; }
+.webview-manager__list:empty { display: none; }
+.webview-manager__list button { height: auto; min-height: 2.25rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.webview-manager__list button[aria-pressed="true"] { border-color: var(--uc-theme-accent); }
+.webview-manager__form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; width: 100%; min-width: 0; padding: 1rem 0; }
+.webview-manager__form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; min-width: 0; overflow-wrap: anywhere; }
+.webview-manager__form label:has(input[type=checkbox]) { display: flex; align-items: center; }
+.webview-manager__form input[type=checkbox] { flex: 0 0 auto; }
+.webview-manager__form input:not([type=checkbox]), .webview-manager__form textarea, .webview-manager__form select { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; padding: .55rem; border: 1px solid var(--uc-theme-color-40, #7778); border-radius: .5rem; background: transparent; color: inherit; font: inherit; }
+.webview-manager__form textarea { resize: vertical; min-height: 5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.webview-manager__form input[type=color] { height: 2.75rem; }
+.webview-manager__form option { color: #222; background: #fff; }
+.webview-manager__footer { width: 100%; justify-content: flex-end; }
+.webview-manager__footer button, .webview-manager__toolbar button { max-width: 100%; height: auto; min-height: 2.25rem; white-space: normal; overflow-wrap: anywhere; }
+.webview-manager__error { color: #e77b7b; width: 100%; max-height: 5rem; overflow: auto; overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .webview-manager__form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .webview-manager__form h4, .webview-manager__form small, .webview-manager__form .webview-manager__toolbar, .webview-manager__form label:has(textarea), .webview-manager__form label:has(input[type=url]) { grid-column: 1 / -1; }
+}
 </style>
