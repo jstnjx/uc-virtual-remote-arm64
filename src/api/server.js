@@ -1183,14 +1183,15 @@ export class PlatformHttpServer {
     }
     if(pathname==="/webviews"&&method==="POST") return json(response,201,publicWebview(createWebview(this.platform,await body(request))));
     if(pathname==="/webviews"&&method==="DELETE"){
-      for(const e of db.listConfiguredEntities("uc_web.main")) if(e.entity_type==="webview") await deleteWebview(this.platform,e.entity_id);
-      return noContent(response);
+      const items=db.listConfiguredEntities("uc_web.main").filter(e=>e.entity_type==="webview");
+      for(const e of items) await deleteWebview(this.platform,e.entity_id);
+      return ok(response,{count:items.length});
     }
     const webviewMatch=match(pathname,"/webviews/:id");
     if(webviewMatch){
       if(method==="GET") return json(response,200,publicWebview(getWebview(this.platform,webviewMatch.id)));
       if(method==="PATCH") return json(response,200,publicWebview(updateWebview(this.platform,webviewMatch.id,await body(request))));
-      if(method==="DELETE"){await deleteWebview(this.platform,webviewMatch.id);return noContent(response);}
+      if(method==="DELETE"){await deleteWebview(this.platform,webviewMatch.id);return ok(response); }
     }
     if(pathname==="/cfg/webview"&&method==="GET") return json(response,200,getWebviewConfig(this.platform));
     if(pathname==="/cfg/webview"&&method==="PATCH") return json(response,200,setWebviewConfig(this.platform,await body(request)));
@@ -1631,9 +1632,11 @@ export class PlatformHttpServer {
       if (index < 0) return json(response, 404, { code: "NOT_FOUND", message: "Page not found" });
       if (method === "GET") return json(response, 200, pages[index]);
       if (method === "PATCH") {
-        pages[index] = mergeUiBackground(pages[index], { ...(await body(request)), page_id: params.page });
+        const input=await body(request);
+        pages[index] = mergeUiBackground(pages[index], { ...input, ...(Object.hasOwn(input,"items")?{gridCommands:input.items}:{}), page_id: params.page });
         const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
-        return json(response, 200, coreEntity(value));
+        this.platform.events.publish("activity.change",value);
+        return json(response, 200, value.options.user_interface.pages.find(page=>page.page_id===params.page));
       }
       if (method === "DELETE") {
         pages.splice(index, 1);
@@ -1926,7 +1929,8 @@ export class PlatformHttpServer {
       const value = db.getProfile(params.id);
       return value ? json(response, 200, coreProfile(value)) : json(response, 404, { code: "NOT_FOUND", message: "Not found" });
     }
-    if (params && method === "PATCH") {
+    if (params && ["PATCH","PUT"].includes(method)) {
+      if(!db.getProfile(params.id)) return json(response,404,{code:"NOT_FOUND",message:"Profile not found"});
       const input = await body(request);
       const value = db.saveProfile({ ...input, id: params.id });
       const removedPages=Array.isArray(input.pages)&&input.pages.length===0?db.listPages(params.id):[];

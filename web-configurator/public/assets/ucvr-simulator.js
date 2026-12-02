@@ -1103,6 +1103,10 @@
 
   function sensorValue(widget, entity) {
     let value = entityAttribute(entity, "value", "state");
+    const deviceClass=String(entity?.device_class||"").toLowerCase();
+    if(deviceClass==="timestamp" && typeof value==="string" && Number.isFinite(Date.parse(value))) return new Date(value).toLocaleString();
+    if(deviceClass==="date" && typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value+"T00:00:00"))) return new Date(value+"T00:00:00").toLocaleDateString();
+    if(deviceClass==="duration" && value!=="" && Number.isFinite(Number(value))) return formatMediaTime(Number(value));
     const decimals = sensorDecimals(entity);
     if (decimals !== null && value !== "" && Number.isFinite(Number(value))) {
       value = Number(value).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });

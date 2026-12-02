@@ -26,7 +26,7 @@ export const WS_REST_MESSAGES = Object.freeze({
   create_webview: R("POST","/webviews","webview"),
   update_webview: R("PATCH","/webviews/{entity_id}","webview"),
   delete_webview: R("DELETE","/webviews/{entity_id}","result"),
-  delete_all_webviews: R("DELETE","/webviews","result"),
+  delete_all_webviews: R("DELETE","/webviews","webview_count"),
   get_webview_cfg: R("GET","/cfg/webview","webview_cfg"),
   set_webview_cfg: R("PATCH","/cfg/webview","webview_cfg"),
   get_webview_button_presets: R("GET","/cfg/webview/button_presets","webview_button_presets"),
@@ -220,7 +220,7 @@ export async function bridgeWebSocketMessage(platform, msg, input = {}) {
 
   if (definition.count) {
     const paging = pagingFrom(result, 0);
-    return { msg: definition.resp, data: { count: paging.count }, code: 200 };
+    return { msg: definition.resp, data: { count: paging.count, ...(msg==="get_webview_count"&&data.kind?{kind:data.kind}:{}) }, code: 200 };
   }
   if (definition.countAfter) {
     const after = await platform.restDispatch("HEAD", definition.countAfter, { query });
@@ -239,7 +239,7 @@ export async function bridgeWebSocketMessage(platform, msg, input = {}) {
   }
   if (definition.list) {
     const items = Array.isArray(result.json) ? result.json : Array.isArray(result.json?.[definition.list]) ? result.json[definition.list] : [];
-    return { msg: definition.resp, data: { paging: pagingFrom(result, items.length), [definition.list]: items }, code: 200 };
+    return { msg: definition.resp, data: { paging: pagingFrom(result, items.length), [definition.list]: items, ...(msg==="get_webviews"&&data.kind?{kind:data.kind}:{}) }, code: 200 };
   }
   if (definition.resp === "result") {
     const payload = result.json && typeof result.json === "object" && !Array.isArray(result.json) ? result.json : {};

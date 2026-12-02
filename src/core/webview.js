@@ -174,10 +174,33 @@ export function updateWebview(platform,id,input) {
 }
 export async function deleteWebview(platform,id) {
   const entity=getWebview(platform,id);
-  if(webviewKind(entity)!=="USER") fail("Integration web views cannot be deleted here",422);
-  platform.db.removeAvailableEntity(WEBVIEW_OWNER,entity.local_id);
-  platform.db.deleteConfiguredEntity(id);
-  platform.events.publish("entity.deleted",{entity_id:id,entity_type:"webview"});
+  if(webviewKind(entity)==="USER") {
+    platform.db.removeAvailableEntity(WEBVIEW_OWNER,entity.local_id);
+    platform.db.deleteConfiguredEntity(id);
+    platform.events.publish("entity.deleted",{entity_id:id,entity_type:"webview"});
+  } else {
+    await platform.integrations.unconfigureEntity(id);
+  }
+  for(const page of platform.db.listPages()) {
+    const items=page.items.filter(item=>item.entity_id!==id);
+    if(items.length===page.items.length)continue;
+    const updated=platform.db.savePage({...page,items:items.map((item,pos)=>({...item,pos}))});
+    platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:page.profile_id,page_id:page.id,new_state:{page:updated}});
+  }
+  for(const group of platform.db.listGroups()) {
+    const entities=group.entities.filter(item=>(typeof item==="string"?item:item.entity_id||item.id)!==id);
+    if(entities.length===group.entities.length)continue;
+    const updated=platform.db.saveGroup({...group,entities});
+    platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:group.profile_id,group_id:group.id,new_state:{group:updated}});
+  }
+  for(const activity of platform.db.listActivities()) {
+    const ui=activity.options?.user_interface||{};
+    const pages=(ui.pages||[]).map(page=>({...page,items:(page.items||[]).filter(item=>item.type!=="webview"||(item.webview?.webview_id||item.webview_id)!==id)}));
+    const included=(activity.options?.included_entities||[]).filter(item=>item.entity_id!==id);
+    if(included.length===(activity.options?.included_entities||[]).length && pages.every((page,i)=>page.items.length===(ui.pages[i].items||[]).length))continue;
+    const updated=platform.db.saveActivity({id:activity.id,options:{...activity.options,included_entities:included,user_interface:{...ui,pages:pages.map(page=>({...page,gridCommands:page.items}))}}});
+    platform.events.publish("activity.change",updated);
+  }
 }
 const configDefaults={allow_invalid_certificates:false,color_scheme:"dark",website_data:"keep",buttons:{}};
 export function getWebviewConfig(platform) {return {...configDefaults,...platform.db.getSetting("webview_config",{})};}

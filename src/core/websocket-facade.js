@@ -112,7 +112,7 @@ export class CoreWebSocketFacade {
   constructor(platform) {
     this.platform = platform;
     this.peers = new Set();
-    this.uiCommands = new UiCommandDispatcher();
+    this.uiCommands = platform.uiCommands || (platform.uiCommands = new UiCommandDispatcher());
     this.platform.webviewCommand = (data) => this.uiCommands.execute(data);
     this.platform.webviewUiConnected = () => this.uiCommands.supports("webview");
     this.discovery = { active: false, drivers: [] };
