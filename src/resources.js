@@ -4,7 +4,7 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 export const RESOURCE_RULES = Object.freeze({
   icon: { width: 90, height: 90, maxSize: 1024 * 1024, formats: ["image/png", "image/jpeg", "image/webp"] },
-  background: { width: 480, height: 275, maxSize: 5 * 1024 * 1024, formats: ["image/png", "image/jpeg", "image/webp"] }
+  background: { width: 480, height: 275, heights: [275, 800, 854], maxSize: 5 * 1024 * 1024, formats: ["image/png", "image/jpeg", "image/webp"] }
 });
 
 export function normalizeResourceId(filename) {
@@ -82,8 +82,8 @@ export function validateResource(type, buffer, mimeType) {
   if (!rules.formats.includes(mimeType)) throw Object.assign(new Error("Unsupported image format. Use PNG, JPEG, or WebP"), { status: 400 });
   if (buffer.length > rules.maxSize) throw Object.assign(new Error(`File exceeds the ${Math.round(rules.maxSize / 1024 / 1024)} MB limit`), { status: 400 });
   const dimensions = imageDimensions(buffer, mimeType);
-  if (dimensions.width !== rules.width || dimensions.height !== rules.height) {
-    throw Object.assign(new Error(`${type === "icon" ? "Icons" : "Background images"} must be exactly ${rules.width}×${rules.height}px; received ${dimensions.width}×${dimensions.height}px`), { status: 400 });
+  if (dimensions.width !== rules.width || !(rules.heights || [rules.height]).includes(dimensions.height)) {
+    throw Object.assign(new Error(`${type === "icon" ? "Icons" : "Background images"} must be exactly ${(rules.heights || [rules.height]).map(height => `${rules.width}×${height}`).join(", ")}px; received ${dimensions.width}×${dimensions.height}px`), { status: 400 });
   }
   return { ...dimensions, size: buffer.length };
 }

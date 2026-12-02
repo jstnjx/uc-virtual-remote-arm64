@@ -1629,12 +1629,22 @@
     if (!overlays.length) return "";
     const screen = overlays[state.activityOverlayIndex] || overlays[0];
     const page = screen.page || {};
+    const background = page.background || owner.options?.user_interface?.background || owner.user_interface?.background;
+    const backgroundImage = typeof background?.image === "string" && background.image.startsWith("custom:")
+      ? customResourceUrl("BackgroundImage", background.image) : "";
+    const backgroundSize = ({ fill: "cover", fit: "contain", none: "auto" })[background?.scale] || "cover";
+    const backgroundAlign = ["top", "center", "bottom"].includes(background?.align) ? background.align : "center";
+    const backgroundDim = Math.max(0, Math.min(80, finiteNumber(background?.dim, 40))) / 100;
+    const backgroundLayer = backgroundImage
+      ? `<div aria-hidden="true" style="position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(rgba(0,0,0,${backgroundDim}),rgba(0,0,0,${backgroundDim})),url('${escapeHtml(backgroundImage.replace(/'/g, "%27"))}');background-size:cover,${backgroundSize};background-position:center,center ${backgroundAlign};background-repeat:no-repeat"></div>`
+      : "";
+    const transparent = backgroundImage ? ' style="background:transparent!important"' : "";
     const grid = page.grid || {};
     const width = Math.max(1, Math.floor(finiteNumber(grid.width, 4)));
     const height = Math.max(1, Math.floor(finiteNumber(grid.height, 6)));
     const widgets = Array.isArray(page.items) && page.items.length ? page.items : (Array.isArray(page.gridCommands) ? page.gridCommands : []);
     const pageMarkup = widgets.length
-      ? `<div class="ucvr-sim-activity-grid" style="--ucvr-grid-width:${width};--ucvr-grid-height:${height}">${widgets.map((widget, index) => activityWidgetMarkup(widget, index, width, height)).join("")}</div>`
+      ? `<div class="ucvr-sim-activity-grid" style="--ucvr-grid-width:${width};--ucvr-grid-height:${height}${backgroundImage ? ";background:transparent!important" : ""}">${widgets.map((widget, index) => activityWidgetMarkup(widget, index, width, height)).join("")}</div>`
       : '<div class="ucvr-sim-activity-empty"><strong>Empty page</strong><span>You can add UI elements via the Web Configurator</span></div>';
     const dots = overlays.length > 1
       ? `<div class="ucvr-sim-page-dots ucvr-sim-overlay-dots">${overlays.map((candidate, index) => `<button type="button" data-overlay-index="${index}" class="${index === state.activityOverlayIndex ? "is-active" : ""}" title="${escapeHtml(candidate.title)}" aria-label="Open ${escapeHtml(candidate.title)}"></button>`).join("")}</div>`
@@ -1644,12 +1654,13 @@
     const ownerLabel = ownerType === "activity" ? "activity" : ownerType === "remote" ? "remote" : "entity";
     const animationClass = state.activityOverlayClosing ? " is-closing" : state.activityOverlayOpening ? " is-opening" : "";
     return `<section class="ucvr-sim-activity-overlay${animationClass}" data-activity-overlay aria-label="${escapeHtml(ownerTitle)} ${escapeHtml(ownerLabel)}">
+      ${backgroundLayer}
       <button type="button" class="ucvr-sim-overlay-close" title="Close ${escapeHtml(ownerLabel)} view" aria-label="Close ${escapeHtml(ownerLabel)} view"><i class="fa-light fa-xmark"></i></button>
-      <header class="ucvr-sim-activity-titlebar">
+      <header class="ucvr-sim-activity-titlebar"${transparent}>
         <span class="ucvr-sim-activity-titlebar__icon">${iconMarkup(owner)}</span>
         <span class="ucvr-sim-activity-titlebar__text"><strong>${escapeHtml(ownerTitle)}</strong><small>${escapeHtml(screen.title || nameOf(ownerLabel, "Page"))}</small></span>
       </header>
-      <div class="ucvr-sim-activity-pages"><div class="ucvr-sim-activity-page">${pageMarkup}</div></div>${dots}
+      <div class="ucvr-sim-activity-pages"${transparent}><div class="ucvr-sim-activity-page"${transparent}>${pageMarkup}</div></div>${dots}
     </section>`;
   }
 

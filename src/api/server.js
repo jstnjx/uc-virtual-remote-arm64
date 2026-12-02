@@ -8,6 +8,7 @@ import { RESOURCE_RULES, decodeDataUrl, extensionForMime, mimeFromFilename, norm
 import { CORE_SERVICE, formatLogRecords, logBoots, logger, logServices, queryLogRecords, queryLogs } from "../shared/logger.js";
 import { CoreWebSocketFacade } from "../core/websocket-facade.js";
 import { handleCurrentCoreRest } from "./core-rest-current.js";
+import { mergeUiBackground } from "../core/ui-background.js";
 import { virtualBatteryStatus, virtualPowerModeStatus, virtualRestPowerStatus } from "../core/virtual-power.js";
 import { acceptWebSocketUpgrade, rejectWebSocketUpgrade } from "../protocol/websocket.js";
 import { convertIrCode } from "../core/ir-converter.js";
@@ -1594,7 +1595,7 @@ export class PlatformHttpServer {
       if (index < 0) return json(response, 404, { code: "NOT_FOUND", message: "Page not found" });
       if (method === "GET") return json(response, 200, pages[index]);
       if (method === "PATCH") {
-        pages[index] = { ...pages[index], ...(await body(request)), page_id: params.page };
+        pages[index] = mergeUiBackground(pages[index], { ...(await body(request)), page_id: params.page });
         const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
         return json(response, 200, coreEntity(value));
       }
@@ -1613,11 +1614,12 @@ export class PlatformHttpServer {
       if (method === "POST") {
         const input = await body(request);
         const pageId = String(input.page_id || `page-${crypto.randomUUID()}`);
-        pages.push({
+        pages.push(mergeUiBackground({}, {
           page_id: pageId, name: input.name || "New page",
           grid: input.grid || { width: 4, height: 6 }, items: input.items || [],
-          ...(input.image ? { image: input.image } : {})
-        });
+          ...(input.image ? { image: input.image } : {}),
+          ...(Object.hasOwn(input, "background") ? { background: input.background } : {})
+        }));
         const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
         return json(response, 201, coreEntity(value));
       }
@@ -1638,6 +1640,14 @@ export class PlatformHttpServer {
       const activity = db.getActivity(params.id);
       if (!activity) return json(response, 404, { code: "NOT_FOUND", message: "Activity not found" });
       if (method === "GET") return json(response, 200, activity.options?.user_interface || {});
+      if (method === "PATCH") {
+        const input = await body(request);
+        const patch = Object.hasOwn(input, "background") ? { background: input.background } : {};
+        const ui = mergeUiBackground(activity.options?.user_interface || {}, patch);
+        const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: ui } });
+        this.platform.events.publish("activity.change", value);
+        return json(response, 200, value.options.user_interface);
+      }
       if (method === "DELETE") {
         const options = { ...activity.options }; delete options.user_interface;
         return json(response, 200, coreEntity(db.saveActivity({ id: params.id, options })));
@@ -1979,10 +1989,10 @@ export class PlatformHttpServer {
     // Resources and empty virtual hardware surfaces
     if (pathname === "/resources" && method === "GET") return json(response, 200, Object.entries(RESOURCE_RULES).map(([type, rules]) => ({
       type: officialResourceType(type),
-      description: { en: type === "icon" ? "Entity and profile icons. Exactly 90×90 pixels." : "Page background images. Exactly 480×275 pixels." },
+      description: { en: type === "icon" ? "Entity and profile icons. Exactly 90×90 pixels." : "Page background images. 480×275, 480×800 or 480×854 pixels." },
       file_formats: ["png", "jpg", "jpeg", "webp"],
       max_file_size: rules.maxSize,
-      max_count: 500,
+      max_count: type === "background" ? 100 : 500,
       image: { width: rules.width, height: rules.height }
     })));
     if (pathname === "/resources" && method === "DELETE") return ok(response, { deleted: db.deleteResources(internalResourceType(url.searchParams.get("type"))) });
@@ -2008,6 +2018,9 @@ export class PlatformHttpServer {
           ? mimeFromFilename(upload.filename)
           : declaredMimeType;
         const resourceId = resourceIdFromFilename(upload.filename || `resource${extensionForMime(mimeType)}`);
+        if (resourceType === "background" && !db.getResource(resourceType, resourceId) && db.listResources(resourceType).length >= 100) {
+          return json(response, 400, { code: "VALIDATION_ERROR", message: "Maximum 100 background images" });
+        }
         const metadata = validateResource(resourceType, upload.buffer, mimeType);
         const record = db.saveResource({ type: resourceType, id: resourceId, filename: resourceId, mime_type: mimeType, metadata, data: upload.buffer });
         this.platform.events.publish("resource.change", record);
@@ -2149,7 +2162,7 @@ export class PlatformHttpServer {
       if (method === "GET") return index >= 0 ? json(response, 200, pages[index]) : json(response, 404, { code: "NOT_FOUND", message: "Remote page not found" });
       if (["PUT", "PATCH"].includes(method)) {
         const input = await body(request);
-        const value = { ...(index >= 0 ? pages[index] : {}), ...input, page_id: params.page };
+        const value = mergeUiBackground(index >= 0 ? pages[index] : {}, { ...input, page_id: params.page });
         if (index >= 0) pages[index] = value; else pages.push(value);
         const updated = db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: { ...(remote.options?.user_interface || {}), pages } } });
         return json(response, index >= 0 ? 200 : 201, value, { "X-Entity-Id": updated.entity_id });
@@ -2170,7 +2183,7 @@ export class PlatformHttpServer {
       if (method === "POST") {
         const input = await body(request);
         const pageId = String(input.page_id || input.id || `page-${crypto.randomUUID()}`);
-        const value = { ...input, page_id: pageId };
+        const value = mergeUiBackground({}, { ...input, page_id: pageId });
         pages.push(value);
         db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: { ...(remote.options?.user_interface || {}), pages } } });
         return json(response, 201, value);
@@ -2194,7 +2207,7 @@ export class PlatformHttpServer {
       if (method === "GET") return json(response, 200, remote.options?.user_interface || { pages: [] });
       if (["PUT", "PATCH"].includes(method)) {
         const input = await body(request);
-        const value = method === "PUT" ? input : { ...(remote.options?.user_interface || {}), ...input };
+        const value = mergeUiBackground(method === "PUT" ? {} : remote.options?.user_interface || {}, input);
         db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: value } });
         return json(response, 200, value);
       }
