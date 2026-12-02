@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { redactWebviewPayload } from "./webview.js";
+import { UiCommandDispatcher } from "./ui-command-dispatcher.js";
 import { localEntityId, nowIso, sha256 } from "../shared/util.js";
 import { entityCommandIds, entityCommandMetadata } from "./device-metadata.js";
 import { bridgeWebSocketMessage } from "./websocket-rest-bridge.js";
@@ -22,7 +24,7 @@ import {
 } from "./models.js";
 
 function send(peer, payload) {
-  if (peer.readyState === peer.constructor.OPEN) peer.send(JSON.stringify(payload));
+  if (peer.readyState === peer.constructor.OPEN) peer.send(JSON.stringify(redactWebviewPayload(payload)));
 }
 
 function response(peer, reqId, msg, data = undefined, code = 200) {
@@ -102,7 +104,7 @@ const CFG_MESSAGES = new Map([
 const EVENT_CHANNELS = Object.freeze([
   "all", "configuration", "entities", "entity_button", "entity_switch", "entity_climate", "entity_cover",
   "entity_light", "entity_media_player", "entity_sensor", "entity_activity", "entity_macro", "entity_remote",
-  "entity_select", "entity_number", "entity_ir_emitter", "entity_voice_assistant", "activity_groups", "backup_jobs", "integrations", "profiles", "emitters", "docks", "software_update", "power_mode", "battery_status",
+  "entity_select", "entity_number", "entity_ir_emitter", "entity_voice_assistant", "entity_webview", "activity_groups", "backup_jobs", "integrations", "profiles", "emitters", "docks", "software_update", "power_mode", "battery_status",
   "ambient_light", "wifi", "media", "assistant"
 ]);
 
@@ -110,6 +112,9 @@ export class CoreWebSocketFacade {
   constructor(platform) {
     this.platform = platform;
     this.peers = new Set();
+    this.uiCommands = new UiCommandDispatcher();
+    this.platform.webviewCommand = (data) => this.uiCommands.execute(data);
+    this.platform.webviewUiConnected = () => this.uiCommands.supports("webview");
     this.discovery = { active: false, drivers: [] };
   }
 
@@ -123,6 +128,9 @@ export class CoreWebSocketFacade {
     const client = {
       peer,
       authenticated: preAuthenticated || this.#validToken(token),
+      token,
+      administrator: preAuthenticated || this.#adminToken(token),
+      localUi: Boolean(token && this.platform.coreToken && token === this.platform.coreToken),
       channels: new Set(),
       subscriptionsExplicit: false
     };
@@ -139,6 +147,9 @@ export class CoreWebSocketFacade {
     this.platform.events.on("event", eventListener);
     peer.on("message", (raw) => this.#message(client, raw));
     peer.on("close", () => {
+      const supported=this.uiCommands.supports("webview");
+      this.uiCommands.detach(client.peer);
+      if(supported!==this.uiCommands.supports("webview")) this.#publishWebviewAvailability();
       this.peers.delete(client);
       this.platform.events.off("event", eventListener);
     });
@@ -151,6 +162,12 @@ export class CoreWebSocketFacade {
     } else if (preAuthenticated) {
       setImmediate(() => response(peer, 0, "authentication", { core: this.platform.version }));
     }
+  }
+
+  #adminToken(token) {
+    if (!token) return false;
+    if (this.platform.adminToken && token === this.platform.adminToken) return true;
+    return Boolean(this.platform.db.findApiKey(sha256(String(token)))?.scopes?.includes("admin"));
   }
 
   #validToken(token) {
@@ -169,6 +186,7 @@ export class CoreWebSocketFacade {
     let message;
     try { message = JSON.parse(raw.toString()); }
     catch { return; }
+    if (message.kind === "resp" && client.authenticated && client.localUi) { this.uiCommands.receive(client.peer,message); return; }
     if (message.kind !== "req" || !Number.isInteger(Number(message.id)) || !message.msg) return;
     const id = Number(message.id);
     const data = message.msg_data && typeof message.msg_data === "object" ? message.msg_data : {};
@@ -176,6 +194,9 @@ export class CoreWebSocketFacade {
     if (message.msg === "auth") {
       if (this.#validToken(data.token)) {
         client.authenticated = true;
+        client.token = data.token;
+        client.administrator = this.#adminToken(data.token);
+        client.localUi = Boolean(data.token && this.platform.coreToken && data.token === this.platform.coreToken);
         response(client.peer, id, "authentication", { core: this.platform.version });
       } else {
         response(client.peer, id, "authentication", { code: "AUTH_FAILED", message: "Invalid Core API token" }, 401);
@@ -225,6 +246,12 @@ export class CoreWebSocketFacade {
 
     switch (msg) {
       case "ping": return response(peer, id, "pong", data);
+      case "set_ui_info": {
+        if (!client.localUi) throw Object.assign(new Error("Local UI token required"),{status:403,errorCode:"FORBIDDEN"});
+        this.uiCommands.register(peer,data);
+        this.#publishWebviewAvailability();
+        return response(peer,id,"result",{});
+      }
       case "get_event_channels": return response(peer, id, "event_channels", { channels: [...EVENT_CHANNELS] });
       case "get_event_subscriptions": return response(peer, id, "event_subscriptions", { channels: [...client.channels] });
       case "subscribe_events": {
@@ -328,6 +355,7 @@ export class CoreWebSocketFacade {
 
       case "get_configuration": return response(peer, id, "configuration", this.platform.configuration.getAll());
       case "reset_configuration": {
+        if (!client.administrator) throw Object.assign(new Error("Admin scope required"),{status:403,errorCode:"FORBIDDEN"});
         this.platform.configuration.reset();
         return response(peer, id, "result", successMessage());
       }
@@ -362,8 +390,11 @@ export class CoreWebSocketFacade {
       }
       case "update_profile": {
         const value = db.saveProfile(data);
+        const removedPages=Array.isArray(data.pages)&&!data.pages.length?db.listPages(value.id):[];
+        if(removedPages.length) db.deletePagesInProfile(value.id);
         if (Array.isArray(data.pages)) this.#reorderPages(value.id, data.pages);
         this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: value.id, new_state: { profile: coreProfile(value) } });
+        for(const page of removedPages) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:value.id,page_id:page.id});
         return response(peer, id, "profile", coreProfile(value));
       }
       case "delete_profile": {
@@ -385,7 +416,7 @@ export class CoreWebSocketFacade {
         return response(peer, id, "page", corePage(value));
       }
       case "add_page": {
-        const value = db.savePage(data);
+        const value = db.createProfilePage(data);
         this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: value.profile_id, page_id: value.id, new_state: { page: corePage(value) } });
         return response(peer, id, "page", corePage(value), 201);
       }
@@ -428,31 +459,39 @@ export class CoreWebSocketFacade {
         // same wire message name as delete_group. Distinguish the two by their
         // documented identifiers.
         if (data.profile_id && !data.group_id) {
-          db.deleteGroupsInProfile(data.profile_id);
-          this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: data.profile_id });
+          const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(data.profile_id)+"/groups",{});
+          if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
           return response(peer, id, "result", successMessage());
         }
-        const existing = db.getGroup(data.group_id);
-        if (!existing || !db.deleteGroup(data.group_id)) throw Object.assign(new Error(`Group ${data.group_id} not found`), { status: 404 });
-        this.platform.events.publish("profile.change", { event_type: "DELETE", profile_id: existing.profile_id, group_id: data.group_id });
+        const existing=db.getGroup(data.group_id);
+        if(!existing) throw Object.assign(new Error("Group not found"),{status:404});
+        const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(existing.profile_id)+"/groups/"+encodeURIComponent(existing.id),{});
+        if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
         return response(peer, id, "result", successMessage());
       }
       case "delete_groups_in_profile": {
-        db.deleteGroupsInProfile(data.profile_id);
-        this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: data.profile_id });
+        const result=await this.platform.restDispatch("DELETE","/profiles/"+encodeURIComponent(data.profile_id)+"/groups",{});
+        if(result.status>=400) throw Object.assign(new Error("Group deletion failed"),{status:result.status});
         return response(peer, id, "result", successMessage());
       }
 
       case "get_entity_types": return response(peer, id, "entity_types", this.platform.supportedEntityTypes);
       case "get_entities": {
         const filter = data.filter || {};
-        const values = entityFilter(this.#allEntities(), filter).map(coreEntity);
+        const originals = entityFilter(this.#allEntities(), filter);
+        const values = originals.map(coreEntity);
         const page = pageSlice(values, { ...(data.paging || {}), sort: data.sort, order: data.order, lang: data.lang });
+        if (client.localUi) {
+          const byId = new Map(originals.map(e=>[e.entity_id,e]));
+          for (const e of page.items) if (e.entity_type==="webview") e.options = byId.get(e.entity_id)?.options || e.options;
+          return peer.send(JSON.stringify({kind:"resp",req_id:id,msg:"entities",code:200,msg_data:{filter,paging:page.paging,entities:page.items}}));
+        }
         return response(peer, id, "entities", { filter, paging: page.paging, entities: page.items });
       }
       case "get_entity": {
         const value = this.#findEntity(data.entity_id);
         if (!value) throw Object.assign(new Error(`Entity ${data.entity_id} not found`), { status: 404 });
+        if (client.localUi && value.entity_type==="webview") return peer.send(JSON.stringify({kind:"resp",req_id:id,msg:"entity",code:200,msg_data:{...coreEntity(value),options:value.options}}));
         return response(peer, id, "entity", coreEntity(value));
       }
       case "get_available_entities": {
@@ -848,6 +887,13 @@ export class CoreWebSocketFacade {
     }
   }
 
+  #publishWebviewAvailability() {
+    const connected=this.uiCommands.supports("webview");
+    for(const e of this.platform.db.listConfiguredEntities().filter(e=>e.entity_type==="webview")) {
+      const value=e.integration_id==="uc_web.main"?this.platform.db.updateEntityAttributes(e.entity_id,{state:connected?"ON":"UNAVAILABLE"}):e;
+      this.platform.events.publish("entity.change",{...value,attributes:{...value.attributes,state:connected?(value.attributes?.state||"ON"):"UNAVAILABLE"}});
+    }
+  }
   #allEntities() {
     return [
       ...this.platform.db.listConfiguredEntities(),
@@ -891,7 +937,7 @@ export class CoreWebSocketFacade {
         ? String(pageRef.page_id || pageRef.id || "")
         : String(pageRef || "");
       const page = pageId ? this.platform.db.getPage(pageId) : null;
-      if (page && page.profile_id === profileId) this.platform.db.savePage({ ...page, pos: index });
+      if (page && page.profile_id === profileId) this.platform.db.savePage({ ...page, pos: index+1 });
     });
   }
 

@@ -148,6 +148,7 @@ export class VirtualRemotePlatform {
       "sensor",
       "switch",
       "voice_assistant",
+      "webview",
     ];
     configureLogger({
       file: path.join(this.dataDir, "logs", "uc-virtual-remote.log"),

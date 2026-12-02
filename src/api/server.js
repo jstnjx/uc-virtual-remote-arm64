@@ -8,6 +8,8 @@ import { RESOURCE_RULES, decodeDataUrl, extensionForMime, mimeFromFilename, norm
 import { CORE_SERVICE, formatLogRecords, logBoots, logger, logServices, queryLogRecords, queryLogs } from "../shared/logger.js";
 import { CoreWebSocketFacade } from "../core/websocket-facade.js";
 import { handleCurrentCoreRest } from "./core-rest-current.js";
+import { mergeUiBackground } from "../core/ui-background.js";
+import { createWebview, getWebview, updateWebview, deleteWebview, publicWebview, webviewKind, getWebviewConfig, setWebviewConfig, webviewButtonPresets, redactWebviewPayload } from "../core/webview.js";
 import { virtualBatteryStatus, virtualPowerModeStatus, virtualRestPowerStatus } from "../core/virtual-power.js";
 import { acceptWebSocketUpgrade, rejectWebSocketUpgrade } from "../protocol/websocket.js";
 import { convertIrCode } from "../core/ir-converter.js";
@@ -23,7 +25,7 @@ const MAX_BODY = 8 * 1024 * 1024;
 const MAX_CONFIGURATOR_ARCHIVE = 128 * 1024 * 1024;
 
 function json(response, status, payload, headers = {}) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(redactWebviewPayload(payload));
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
@@ -381,6 +383,16 @@ export class PlatformHttpServer {
     return Boolean(key && this.platform.db.findApiKey(sha256(key)));
   }
 
+  #adminAuthenticated(request) {
+    if (this.#sessionAuthenticated(request)) return true;
+    const auth = String(request.headers.authorization || "");
+    const key = request.headers["api-key"] || (auth.startsWith("Bearer ") ? auth.slice(7) : null) || new URL(request.url,"http://localhost").searchParams.get("token");
+    if (key && (key === this.internalToken || key === this.platform.adminToken)) return true;
+    if (key && this.platform.db.findApiKey(sha256(key))?.scopes?.includes("admin")) return true;
+    const credentials=decodeBasic(auth);
+    return Boolean(credentials?.username==="web-configurator" && credentials.password===this.platform.pin);
+  }
+
   #coreApiAuthenticated(request) {
     if (this.#authenticated(request, false)) return true;
     const credentials = decodeBasic(request.headers.authorization);
@@ -594,7 +606,7 @@ export class PlatformHttpServer {
       const coreApiPath = pathname.startsWith("/api/") ? pathname.slice(4) : null;
       if (coreApiPath && [
         "/auth", "/intg", "/entities", "/activities", "/macros", "/profiles",
-        "/activity_groups", "/remotes", "/docks", "/resources", "/cfg", "/system", "/ir"
+        "/activity_groups", "/remotes", "/webviews", "/docks", "/resources", "/cfg", "/system", "/ir"
       ].some((prefix) => coreApiPath === prefix || coreApiPath.startsWith(`${prefix}/`))) {
         // /api/resources predates the Core compatibility facade and is also used
         // by the local management UI. Keep management-token/open-local requests
@@ -612,7 +624,7 @@ export class PlatformHttpServer {
         return await this.#management(request, response, pathname, url);
       }
 
-      if (["/auth", "/intg", "/entities", "/activities", "/macros", "/profiles", "/activity_groups", "/remotes", "/docks", "/resources", "/cfg", "/system", "/ir"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+      if (["/auth", "/intg", "/entities", "/activities", "/macros", "/profiles", "/activity_groups", "/remotes", "/webviews", "/docks", "/resources", "/cfg", "/system", "/ir"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
         if (!this.#authenticated(request, false)) return json(response, 401, { error: "Unauthorized" });
         return await this.#compatibility(request, response, pathname, url);
       }
@@ -1158,6 +1170,28 @@ export class PlatformHttpServer {
     const integrations = () => visibleIntegrations(db.listIntegrations());
     let params;
 
+    if (pathname === "/webviews" && ["GET","HEAD"].includes(method)) {
+      let items=db.listConfiguredEntities().filter(e=>e.entity_type==="webview");
+      const kind=url.searchParams.get("kind"), q=(url.searchParams.get("q")||"").toLowerCase();
+      if(kind&&!["USER","EXTERNAL"].includes(kind)) return json(response,400,{code:"VALIDATION_ERROR",message:"Invalid kind"});
+      if(kind) items=items.filter(e=>webviewKind(e)===kind);
+      if(q) items=items.filter(e=>[e.entity_id,JSON.stringify(e.name),db.getIntegration(e.integration_id)?.name].some(v=>String(v||"").toLowerCase().includes(q)));
+      return method==="HEAD"?paginatedHead(response,items,url):paginated(response,items.map(e=>publicWebview(e,true)),url);
+    }
+    if(pathname==="/webviews"&&method==="POST") return json(response,201,publicWebview(createWebview(this.platform,await body(request))));
+    if(pathname==="/webviews"&&method==="DELETE"){
+      for(const e of db.listConfiguredEntities("uc_web.main")) if(e.entity_type==="webview") await deleteWebview(this.platform,e.entity_id);
+      return noContent(response);
+    }
+    const webviewMatch=match(pathname,"/webviews/:id");
+    if(webviewMatch){
+      if(method==="GET") return json(response,200,publicWebview(getWebview(this.platform,webviewMatch.id)));
+      if(method==="PATCH") return json(response,200,publicWebview(updateWebview(this.platform,webviewMatch.id,await body(request))));
+      if(method==="DELETE"){await deleteWebview(this.platform,webviewMatch.id);return noContent(response);}
+    }
+    if(pathname==="/cfg/webview"&&method==="GET") return json(response,200,getWebviewConfig(this.platform));
+    if(pathname==="/cfg/webview"&&method==="PATCH") return json(response,200,setWebviewConfig(this.platform,await body(request)));
+    if(pathname==="/cfg/webview/button_presets"&&method==="GET") return json(response,200,webviewButtonPresets());
     if (await handleCurrentCoreRest(this, request, response, pathname, url, { json, body, ok, multipartFile, text })) return;
 
     // Simulator settings are consumed by the patched official configurator,
@@ -1594,7 +1628,7 @@ export class PlatformHttpServer {
       if (index < 0) return json(response, 404, { code: "NOT_FOUND", message: "Page not found" });
       if (method === "GET") return json(response, 200, pages[index]);
       if (method === "PATCH") {
-        pages[index] = { ...pages[index], ...(await body(request)), page_id: params.page };
+        pages[index] = mergeUiBackground(pages[index], { ...(await body(request)), page_id: params.page });
         const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
         return json(response, 200, coreEntity(value));
       }
@@ -1613,11 +1647,12 @@ export class PlatformHttpServer {
       if (method === "POST") {
         const input = await body(request);
         const pageId = String(input.page_id || `page-${crypto.randomUUID()}`);
-        pages.push({
+        pages.push(mergeUiBackground({}, {
           page_id: pageId, name: input.name || "New page",
           grid: input.grid || { width: 4, height: 6 }, items: input.items || [],
-          ...(input.image ? { image: input.image } : {})
-        });
+          ...(input.image ? { image: input.image } : {}),
+          ...(Object.hasOwn(input, "background") ? { background: input.background } : {})
+        }));
         const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
         return json(response, 201, coreEntity(value));
       }
@@ -1638,6 +1673,14 @@ export class PlatformHttpServer {
       const activity = db.getActivity(params.id);
       if (!activity) return json(response, 404, { code: "NOT_FOUND", message: "Activity not found" });
       if (method === "GET") return json(response, 200, activity.options?.user_interface || {});
+      if (method === "PATCH") {
+        const input = await body(request);
+        const patch = Object.hasOwn(input, "background") ? { background: input.background } : {};
+        const ui = mergeUiBackground(activity.options?.user_interface || {}, patch);
+        const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: ui } });
+        this.platform.events.publish("activity.change", value);
+        return json(response, 200, value.options.user_interface);
+      }
       if (method === "DELETE") {
         const options = { ...activity.options }; delete options.user_interface;
         return json(response, 200, coreEntity(db.saveActivity({ id: params.id, options })));
@@ -1834,7 +1877,7 @@ export class PlatformHttpServer {
       const requestedId = String(input.page_id || input.id || "");
       const existing = requestedId ? db.getPage(requestedId) : null;
       if (existing && existing.profile_id !== params.profile) return json(response, 409, { code: "PROFILE_PAGE_CONFLICT", message: "Page ID already belongs to another profile" });
-      const value = db.savePage({ ...input, profile_id: params.profile });
+      const value = db.createProfilePage({ ...input, profile_id: params.profile });
       this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: params.profile, page_id: value.id, new_state: { page: corePage(value) } });
       return json(response, 201, corePage(value));
     }
@@ -1852,7 +1895,11 @@ export class PlatformHttpServer {
     if (params && method === "DELETE") {
       const existing = db.getGroup(params.group);
       if (!existing || existing.profile_id !== params.profile) return json(response, 404, { code: "NOT_FOUND", message: "Group does not belong to this profile" });
-      return db.deleteGroup(params.group) ? ok(response) : json(response, 404, { code: "NOT_FOUND", message: "Not found" });
+      const pages=db.listPages(params.profile).filter(p=>p.items.some(item=>item.group_id===params.group));
+      if(!db.deleteGroup(params.group)) return json(response,404,{code:"NOT_FOUND",message:"Not found"});
+      this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:params.profile,group_id:params.group});
+      for(const page of pages) this.platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:params.profile,page_id:page.id,new_state:{page:corePage(db.getPage(page.id))}});
+      return ok(response);
     }
     params = match(pathname, "/profiles/:profile/groups");
     if (params && method === "GET") return json(response, 200, db.listGroups(params.profile).map(coreGroup));
@@ -1863,7 +1910,14 @@ export class PlatformHttpServer {
       if (existing && existing.profile_id !== params.profile) return json(response, 409, { code: "PROFILE_GROUP_CONFLICT", message: "Group ID already belongs to another profile" });
       return json(response, 201, coreGroup(db.saveGroup({ ...input, profile_id: params.profile })));
     }
-    if (params && method === "DELETE") { db.deleteGroupsInProfile(params.profile); return ok(response); }
+    if (params && method === "DELETE") {
+      const ids=new Set(db.listGroups(params.profile).map(g=>g.id));
+      const pages=db.listPages(params.profile).filter(p=>p.items.some(item=>ids.has(item.group_id)));
+      db.deleteGroupsInProfile(params.profile);
+      for(const id of ids) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:params.profile,group_id:id});
+      for(const page of pages) this.platform.events.publish("profile.change",{event_type:"CHANGE",profile_id:params.profile,page_id:page.id,new_state:{page:corePage(db.getPage(page.id))}});
+      return ok(response);
+    }
     params = match(pathname, "/profiles/:id");
     if (params && method === "GET") {
       const value = db.getProfile(params.id);
@@ -1872,16 +1926,19 @@ export class PlatformHttpServer {
     if (params && method === "PATCH") {
       const input = await body(request);
       const value = db.saveProfile({ ...input, id: params.id });
+      const removedPages=Array.isArray(input.pages)&&input.pages.length===0?db.listPages(params.id):[];
+      if(removedPages.length) db.deletePagesInProfile(params.id);
       if (Array.isArray(input.pages)) {
         input.pages.forEach((pageRef, index) => {
           const pageId = typeof pageRef === "object" && pageRef
             ? String(pageRef.page_id || pageRef.id || "")
             : String(pageRef || "");
           const page = pageId ? db.getPage(pageId) : null;
-          if (page && page.profile_id === params.id) db.savePage({ ...page, pos: index });
+          if (page && page.profile_id === params.id) db.savePage({ ...page, pos: index+1 });
         });
       }
       this.platform.events.publish("profile.change", { event_type: "CHANGE", profile_id: value.id, new_state: { profile: coreProfile(value) } });
+      for(const page of removedPages) this.platform.events.publish("profile.change",{event_type:"DELETE",profile_id:value.id,page_id:page.id});
       return json(response, 200, coreProfile(value));
     }
     if (params && method === "DELETE") return db.deleteProfile(params.id) ? ok(response) : json(response, 404, { code: "NOT_FOUND", message: "Not found" });
@@ -1962,7 +2019,7 @@ export class PlatformHttpServer {
       return json(response, 200, this.platform.configuration.update("network", { ...network, wifi: { ...(network.wifi || {}), ...(await body(request)) } }));
     }
     if (pathname === "/cfg" && method === "GET") return json(response, 200, this.platform.configuration.getAll());
-    if (pathname === "/cfg" && method === "DELETE") { this.platform.configuration.reset(); return noContent(response); }
+    if (pathname === "/cfg" && method === "DELETE") { if (!this.#adminAuthenticated(request)) return json(response,403,{code:"FORBIDDEN",message:"Admin scope required"}); this.platform.configuration.reset(); return noContent(response); }
     params = match(pathname, "/cfg/:section");
     if (params && ["button", "bt", "device", "display", "features", "haptic", "localization", "network", "power_saving", "profile", "software_update", "sound", "voice_control"].includes(params.section)) {
       if (method === "GET") return json(response, 200, this.platform.configuration.get(params.section));
@@ -1979,10 +2036,10 @@ export class PlatformHttpServer {
     // Resources and empty virtual hardware surfaces
     if (pathname === "/resources" && method === "GET") return json(response, 200, Object.entries(RESOURCE_RULES).map(([type, rules]) => ({
       type: officialResourceType(type),
-      description: { en: type === "icon" ? "Entity and profile icons. Exactly 90×90 pixels." : "Page background images. Exactly 480×275 pixels." },
+      description: { en: type === "icon" ? "Entity and profile icons. Exactly 90×90 pixels." : "Page background images. 480×275, 480×800 or 480×854 pixels." },
       file_formats: ["png", "jpg", "jpeg", "webp"],
       max_file_size: rules.maxSize,
-      max_count: 500,
+      max_count: type === "background" ? 100 : 500,
       image: { width: rules.width, height: rules.height }
     })));
     if (pathname === "/resources" && method === "DELETE") return ok(response, { deleted: db.deleteResources(internalResourceType(url.searchParams.get("type"))) });
@@ -2008,6 +2065,9 @@ export class PlatformHttpServer {
           ? mimeFromFilename(upload.filename)
           : declaredMimeType;
         const resourceId = resourceIdFromFilename(upload.filename || `resource${extensionForMime(mimeType)}`);
+        if (resourceType === "background" && !db.getResource(resourceType, resourceId) && db.listResources(resourceType).length >= 100) {
+          return json(response, 400, { code: "VALIDATION_ERROR", message: "Maximum 100 background images" });
+        }
         const metadata = validateResource(resourceType, upload.buffer, mimeType);
         const record = db.saveResource({ type: resourceType, id: resourceId, filename: resourceId, mime_type: mimeType, metadata, data: upload.buffer });
         this.platform.events.publish("resource.change", record);
@@ -2149,7 +2209,7 @@ export class PlatformHttpServer {
       if (method === "GET") return index >= 0 ? json(response, 200, pages[index]) : json(response, 404, { code: "NOT_FOUND", message: "Remote page not found" });
       if (["PUT", "PATCH"].includes(method)) {
         const input = await body(request);
-        const value = { ...(index >= 0 ? pages[index] : {}), ...input, page_id: params.page };
+        const value = mergeUiBackground(index >= 0 ? pages[index] : {}, { ...input, page_id: params.page });
         if (index >= 0) pages[index] = value; else pages.push(value);
         const updated = db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: { ...(remote.options?.user_interface || {}), pages } } });
         return json(response, index >= 0 ? 200 : 201, value, { "X-Entity-Id": updated.entity_id });
@@ -2170,7 +2230,7 @@ export class PlatformHttpServer {
       if (method === "POST") {
         const input = await body(request);
         const pageId = String(input.page_id || input.id || `page-${crypto.randomUUID()}`);
-        const value = { ...input, page_id: pageId };
+        const value = mergeUiBackground({}, { ...input, page_id: pageId });
         pages.push(value);
         db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: { ...(remote.options?.user_interface || {}), pages } } });
         return json(response, 201, value);
@@ -2194,7 +2254,7 @@ export class PlatformHttpServer {
       if (method === "GET") return json(response, 200, remote.options?.user_interface || { pages: [] });
       if (["PUT", "PATCH"].includes(method)) {
         const input = await body(request);
-        const value = method === "PUT" ? input : { ...(remote.options?.user_interface || {}), ...input };
+        const value = mergeUiBackground(method === "PUT" ? {} : remote.options?.user_interface || {}, input);
         db.updateConfiguredEntity(params.id, { options: { ...remote.options, user_interface: value } });
         return json(response, 200, value);
       }

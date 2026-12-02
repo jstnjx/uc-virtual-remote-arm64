@@ -20,6 +20,16 @@ const R = (method, path, resp, extra = {}) => ({ method, path, resp, ...extra })
 const LIST_QUERY = ["page", "limit", "sort", "order", "lang", "q", "in_group", "group_id", "kind"];
 
 export const WS_REST_MESSAGES = Object.freeze({
+  get_webviews: R("GET","/webviews","webviews",{list:"webviews",query:[...LIST_QUERY,"kind"]}),
+  get_webview_count: R("HEAD","/webviews","webview_count",{count:true,query:["kind","q"]}),
+  get_webview: R("GET","/webviews/{entity_id}","webview"),
+  create_webview: R("POST","/webviews","webview"),
+  update_webview: R("PATCH","/webviews/{entity_id}","webview"),
+  delete_webview: R("DELETE","/webviews/{entity_id}","result"),
+  delete_all_webviews: R("DELETE","/webviews","result"),
+  get_webview_cfg: R("GET","/cfg/webview","webview_cfg"),
+  set_webview_cfg: R("PATCH","/cfg/webview","webview_cfg"),
+  get_webview_button_presets: R("GET","/cfg/webview/button_presets","webview_button_presets"),
   // Activities
   get_activities: R("GET", "/activities", "activities", { list: "activities", query: LIST_QUERY }),
   get_activity_count: R("HEAD", "/activities", "activity_count", { count: true, query: ["in_group", "group_id", "q"] }),
@@ -38,6 +48,7 @@ export const WS_REST_MESSAGES = Object.freeze({
   get_activity_button_press_mapping: R("GET", "/activities/{entity_id}/buttons/{button}/{button_press}", "activity_button_press_mapping"),
   delete_activity_button_press_mapping: R("DELETE", "/activities/{entity_id}/buttons/{button}/{button_press}", "result"),
   get_activity_ui: R("GET", "/activities/{entity_id}/ui", "activity_ui"),
+  update_activity_ui: R("PATCH", "/activities/{entity_id}/ui", "activity_ui"),
   reset_activity_ui: R("DELETE", "/activities/{entity_id}/ui", "activity_ui", { refetch: "/activities/{entity_id}/ui" }),
   get_activity_ui_pages: R("GET", "/activities/{entity_id}/ui/pages", "activity_ui_pages"),
   create_activity_ui_page: R("POST", "/activities/{entity_id}/ui/pages", "activity_ui_page", { createdPage: "/activities/{entity_id}/ui/pages" }),
@@ -92,6 +103,7 @@ export const WS_REST_MESSAGES = Object.freeze({
   get_remote_button_press_mapping: R("GET", "/remotes/{entity_id}/buttons/{button}/{button_press}", "remote_button_press_mapping"),
   delete_remote_button_press_mapping: R("DELETE", "/remotes/{entity_id}/buttons/{button}/{button_press}", "result"),
   get_remote_ui: R("GET", "/remotes/{entity_id}/ui", "remote_ui"),
+  update_remote_ui: R("PATCH", "/remotes/{entity_id}/ui", "remote_ui"),
   reset_remote_ui: R("DELETE", "/remotes/{entity_id}/ui", "remote_ui", { refetch: "/remotes/{entity_id}/ui" }),
   get_remote_ui_pages: R("GET", "/remotes/{entity_id}/ui/pages", "remote_ui_pages"),
   create_remote_ui_page: R("POST", "/remotes/{entity_id}/ui/pages", "remote_ui_page", { createdPage: "/remotes/{entity_id}/ui/pages" }),

@@ -1009,7 +1009,7 @@
   }
 
   function activityWidgetEntity(widget) {
-    const id = widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
+    const id = widget?.webview?.webview_id || widget?.webview_id || widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
     if (!id) return null;
     const direct = state.entities.get(String(id));
     if (direct) return direct;
@@ -1587,7 +1587,16 @@
     const label = String(widget?.text || nameOf(entity?.name, ""));
     const style = `grid-column:${placement.x + 1}/span ${placement.width};grid-row:${placement.y + 1}/span ${placement.height}`;
     let body = "";
-    if (type === "icon") {
+    if (type === "webview") {
+      const options=entity?.options||{};
+      let url;
+      try { url=new URL(options.url); } catch {}
+      const restricted=options.auth?.type&&options.auth.type!=="none" || options.cookies?.length || options.tls?.certificate_sha256 || options.tls?.allow_invalid_certificate;
+      if (url&&["http:","https:"].includes(url.protocol)&&!url.username&&!url.password&&!restricted) {
+        return `<div class="ucvr-sim-activity-widget" style="${style};padding:0"><iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="${escapeHtml(label||"Web view")}" src="${escapeHtml(url.href)}" style="border:0;width:100%;height:100%;background:#fff"></iframe></div>`;
+      }
+      body=`<span>${escapeHtml(restricted?"Native web view required":"Web view unavailable")}</span>`;
+    } else if (type === "icon") {
       body = `<span class="ucvr-sim-widget__icon">${iconMarkup({ icon: widget.icon, entity_type: "button" })}</span>`;
     } else if (type === "sensor") {
       const showLabel = widget?.sensor?.show_label !== false;
@@ -1629,12 +1638,22 @@
     if (!overlays.length) return "";
     const screen = overlays[state.activityOverlayIndex] || overlays[0];
     const page = screen.page || {};
+    const background = page.background || owner.options?.user_interface?.background || owner.user_interface?.background;
+    const backgroundImage = typeof background?.image === "string" && background.image.startsWith("custom:")
+      ? customResourceUrl("BackgroundImage", background.image) : "";
+    const backgroundSize = ({ fill: "cover", fit: "contain", none: "auto" })[background?.scale] || "cover";
+    const backgroundAlign = ["top", "center", "bottom"].includes(background?.align) ? background.align : "center";
+    const backgroundDim = Math.max(0, Math.min(80, finiteNumber(background?.dim, 40))) / 100;
+    const backgroundLayer = backgroundImage
+      ? `<div aria-hidden="true" style="position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(rgba(0,0,0,${backgroundDim}),rgba(0,0,0,${backgroundDim})),url('${escapeHtml(backgroundImage.replace(/'/g, "%27"))}');background-size:cover,${backgroundSize};background-position:center,center ${backgroundAlign};background-repeat:no-repeat"></div>`
+      : "";
+    const transparent = backgroundImage ? ' style="background:transparent!important"' : "";
     const grid = page.grid || {};
     const width = Math.max(1, Math.floor(finiteNumber(grid.width, 4)));
     const height = Math.max(1, Math.floor(finiteNumber(grid.height, 6)));
     const widgets = Array.isArray(page.items) && page.items.length ? page.items : (Array.isArray(page.gridCommands) ? page.gridCommands : []);
     const pageMarkup = widgets.length
-      ? `<div class="ucvr-sim-activity-grid" style="--ucvr-grid-width:${width};--ucvr-grid-height:${height}">${widgets.map((widget, index) => activityWidgetMarkup(widget, index, width, height)).join("")}</div>`
+      ? `<div class="ucvr-sim-activity-grid" style="--ucvr-grid-width:${width};--ucvr-grid-height:${height}${backgroundImage ? ";background:transparent!important" : ""}">${widgets.map((widget, index) => activityWidgetMarkup(widget, index, width, height)).join("")}</div>`
       : '<div class="ucvr-sim-activity-empty"><strong>Empty page</strong><span>You can add UI elements via the Web Configurator</span></div>';
     const dots = overlays.length > 1
       ? `<div class="ucvr-sim-page-dots ucvr-sim-overlay-dots">${overlays.map((candidate, index) => `<button type="button" data-overlay-index="${index}" class="${index === state.activityOverlayIndex ? "is-active" : ""}" title="${escapeHtml(candidate.title)}" aria-label="Open ${escapeHtml(candidate.title)}"></button>`).join("")}</div>`
@@ -1644,12 +1663,13 @@
     const ownerLabel = ownerType === "activity" ? "activity" : ownerType === "remote" ? "remote" : "entity";
     const animationClass = state.activityOverlayClosing ? " is-closing" : state.activityOverlayOpening ? " is-opening" : "";
     return `<section class="ucvr-sim-activity-overlay${animationClass}" data-activity-overlay aria-label="${escapeHtml(ownerTitle)} ${escapeHtml(ownerLabel)}">
+      ${backgroundLayer}
       <button type="button" class="ucvr-sim-overlay-close" title="Close ${escapeHtml(ownerLabel)} view" aria-label="Close ${escapeHtml(ownerLabel)} view"><i class="fa-light fa-xmark"></i></button>
-      <header class="ucvr-sim-activity-titlebar">
+      <header class="ucvr-sim-activity-titlebar"${transparent}>
         <span class="ucvr-sim-activity-titlebar__icon">${iconMarkup(owner)}</span>
         <span class="ucvr-sim-activity-titlebar__text"><strong>${escapeHtml(ownerTitle)}</strong><small>${escapeHtml(screen.title || nameOf(ownerLabel, "Page"))}</small></span>
       </header>
-      <div class="ucvr-sim-activity-pages"><div class="ucvr-sim-activity-page">${pageMarkup}</div></div>${dots}
+      <div class="ucvr-sim-activity-pages"${transparent}><div class="ucvr-sim-activity-page"${transparent}>${pageMarkup}</div></div>${dots}
     </section>`;
   }
 
