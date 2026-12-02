@@ -9,8 +9,9 @@ export class UiCommandDispatcher {
   supports(type) { return [...this.clients].some(([peer,client])=>peer.readyState===peer.constructor.OPEN&&client.types.has(type)); }
   register(peer,info,{priority=0}={}) {
     if(typeof info?.version!=="string"||!info.version.length||info.version.length>50||!Array.isArray(info.entity_types)) throw Object.assign(new Error("Invalid UI info"),{status:400});
-    this.clients.set(peer,{priority,types:new Set(info.entity_types.filter(type=>type==="webview"))});
+    this.clients.set(peer,{priority,version:info.version,types:new Set(info.entity_types.filter(type=>type==="webview"))});
   }
+  nativeVersion() { return [...this.clients].reverse().find(([peer,client])=>peer.readyState===peer.constructor.OPEN&&client.priority>0)?.[1].version || null; }
   detach(peer) {
     const registered=this.clients.delete(peer);
     for(const [id,p] of this.pending) if(p.peer===peer) {

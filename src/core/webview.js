@@ -120,6 +120,13 @@ export function mergeWebviewOptions(previous={}, patch={}, editable=true) {
   validateDisplay(next);
   return {...defaults,...next,editable:true};
 }
+export function normalizeDriverWebviewEntity(entity) {
+  if(entity?.entity_type!=="webview")return entity;
+  if(!plain(entity.options)) fail("Web view options required");
+  if(entity.features?.length)fail("Web view entities have no features");
+  const {user:_user,editable:_editable,...options}=entity.options;
+  return {...entity,features:[],options:{...mergeWebviewOptions({},options),editable:false}};
+}
 export function redactWebviewOptions(options={}) {
   const result=structuredClone(options||{});
   if (plain(result.auth)) for (const secret of ["password","token","header_value"]) {

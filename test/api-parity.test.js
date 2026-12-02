@@ -8,9 +8,9 @@ function source(path) {
 
 test("platform advertises the implemented current API generations", () => {
   const platform = source("src/platform.js");
-  assert.match(platform, /restCoreApiVersion = "0\.57\.2"/);
-  assert.match(platform, /coreWebSocketApiVersion = "0\.50\.3"/);
-  assert.match(platform, /integrationApiVersion = "0\.17\.1-beta"/);
+  assert.match(platform, /restCoreApiVersion = "0\.60\.0"/);
+  assert.match(platform, /coreWebSocketApiVersion = "0\.53\.0"/);
+  assert.match(platform, /integrationApiVersion = "0\.20\.0-beta"/);
   assert.match(platform, /"voice_assistant"/);
 });
 

@@ -894,6 +894,8 @@ export class CoreWebSocketFacade {
 
   #publishWebviewAvailability() {
     const connected=this.uiCommands.supports("webview");
+    this.platform.nativeRemoteUiVersion=this.uiCommands.nativeVersion();
+    this.platform.remoteUiCompatibilityVersion=this.platform.nativeRemoteUiVersion||this.platform.browserRemoteUiCompatibilityVersion||"0.38.4";
     for(const e of this.platform.db.listConfiguredEntities().filter(e=>e.entity_type==="webview")) {
       const value=e.integration_id==="uc_web.main"?this.platform.db.updateEntityAttributes(e.entity_id,{state:connected?"ON":"UNAVAILABLE"}):e;
       this.platform.events.publish("entity.change",{...value,attributes:{...value.attributes,state:connected?(value.attributes?.state||"ON"):"UNAVAILABLE"}});
