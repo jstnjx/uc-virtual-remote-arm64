@@ -329,6 +329,10 @@ Application updates are also available from **Settings → Software Update**.
 
 Updating the appliance does not remove native integration packages, native integration configuration, or the internal Docker store.
 
+## Native Remote UI (optional)
+
+The pinned upstream Remote UI v0.88.0 can be installed and launched on a graphical Linux host using `tools/native-remote-ui.sh`. Native Web Views require the compatible external firmware library `libucwebview.so.1` and WPE runtime. See [native UI setup](docs/NATIVE_REMOTE_UI.md) for prerequisites, token configuration, ABI checks and browser fallback limitations.
+
 ## Web Configurator source and licensing
 
 The bundled community Web Configurator is built from the published Unfolded Circle Web Configurator 2.3.3 source and is maintained separately from the MIT-licensed UC Virtual Remote backend.

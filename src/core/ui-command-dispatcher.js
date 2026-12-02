@@ -12,10 +12,11 @@ export class UiCommandDispatcher {
     this.clients.set(peer,{priority,types:new Set(info.entity_types.filter(type=>type==="webview"))});
   }
   detach(peer) {
-    this.clients.delete(peer);
+    const registered=this.clients.delete(peer);
     for(const [id,p] of this.pending) if(p.peer===peer) {
       this.pending.delete(id);clearTimeout(p.timer);p.reject(Object.assign(new Error("UI disconnected"),{status:503}));
     }
+    return registered;
   }
   execute(data) {
     const peer=[...this.clients].reverse().sort((a,b)=>b[1].priority-a[1].priority).find(([p,client])=>p.readyState===p.constructor.OPEN&&client.types.has(data.entity_type))?.[0];

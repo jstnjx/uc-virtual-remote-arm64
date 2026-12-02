@@ -148,8 +148,7 @@ export class CoreWebSocketFacade {
     this.platform.events.on("event", eventListener);
     peer.on("message", (raw) => this.#message(client, raw));
     peer.on("close", () => {
-      this.uiCommands.detach(client.peer);
-      if(client.localUi || client.simulatorUi) this.#publishWebviewAvailability();
+      if(this.uiCommands.detach(client.peer)) this.#publishWebviewAvailability();
       this.peers.delete(client);
       this.platform.events.off("event", eventListener);
     });
