@@ -1,6 +1,6 @@
-# Native Remote UI 0.88.0 (optional)
+# Native Remote UI 0.89.0 (optional)
 
-UC Virtual Remote normally runs headlessly with the bundled browser simulator. For native Qt UI compatibility, use the upstream signed-off release artifact rather than claiming that the JavaScript simulator is the official UI. The launcher selects the architecture-specific **v0.88.0** release and verifies its pinned SHA-256 digest (from the official GitHub release metadata).
+UC Virtual Remote normally runs headlessly with the bundled browser simulator. For native Qt UI compatibility, use the upstream signed-off release artifact rather than claiming that the JavaScript simulator is the official UI. The launcher selects the architecture-specific **v0.89.0** release and verifies its pinned SHA-256 digest (of the official GitHub release archive).
 
 ## Host setup
 
@@ -13,7 +13,7 @@ Run the following on a graphical Linux host, not inside the default headless con
    bash tools/native-remote-ui.sh install
    ```
 
-3. Make the firmware WebView engine available on the UI host. The separately supplied `libucwebview.so.1` must implement ABI 1 and the library 0.8.0 WebView entity features, with its matching WPE WebKit runtime and helpers. A generic WPE package is not a drop-in replacement. The official Remote UI source explains the ABI in [docs/webview.md](https://github.com/unfoldedcircle/remote-ui/blob/v0.88.0/docs/webview.md). The upstream UI archive does not provide the firmware engine. Obtain a compatible library through authorized distribution or build a compatible implementation; it is **not bundled** by this project.
+3. Make the firmware WebView engine available on the UI host. The separately supplied `libucwebview.so.1` must implement ABI 1 and the library 0.8.0 WebView entity features, with its matching WPE WebKit runtime and helpers. A generic WPE package is not a drop-in replacement. The official Remote UI source explains the ABI in [docs/webview.md](https://github.com/unfoldedcircle/remote-ui/blob/v0.89.0/docs/webview.md). The upstream UI archive does not provide the firmware engine. Obtain a compatible library through authorized distribution or build a compatible implementation; it is **not bundled** by this project.
 4. Configure and check the native UI:
 
    ```sh

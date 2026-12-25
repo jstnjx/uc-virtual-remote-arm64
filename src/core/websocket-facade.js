@@ -7,7 +7,7 @@ import { bridgeWebSocketMessage } from "./websocket-rest-bridge.js";
 import { sequenceReadiness } from "../engine/readiness.js";
 import { networkState, setEntityPowerState } from "../api/core-rest-current.js";
 import { normalizeActivityAction } from "../engine/activity-command.js";
-import { virtualPowerModeStatus } from "./virtual-power.js";
+import { virtualPowerModeStatus, virtualRestPowerStatus } from "./virtual-power.js";
 import {
   availableEntity,
   coreEntity,
@@ -37,7 +37,8 @@ function errorResponse(peer, reqId, error) {
   const code = Number(error?.status || error?.code) || 500;
   response(peer, reqId, "result", {
     code: error?.errorCode || (code === 404 ? "NOT_FOUND" : code === 401 ? "AUTH_FAILED" : "ERROR"),
-    message: error?.message || "Core request failed"
+    message: error?.message || "Core request failed",
+    ...(Array.isArray(error?.errors) ? { errors: error.errors } : {})
   }, code);
 }
 
@@ -337,7 +338,7 @@ export class CoreWebSocketFacade {
         // builds back to the only meaningful state for a virtual appliance.
         const current = virtualPowerModeStatus();
         db.setSetting("power_mode", current);
-        return response(peer, id, "power_mode", current);
+        return response(peer, id, "power_mode", virtualRestPowerStatus());
       }
       case "set_power_mode": {
         // Keep the API writable for client compatibility while enforcing the
@@ -389,7 +390,7 @@ export class CoreWebSocketFacade {
         return response(peer, id, "result", successMessage());
       }
       case "add_profile": {
-        const value = db.saveProfile(data);
+        const value = db.createProfile(data);
         this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: value.id, new_state: { profile: coreProfile(value) } });
         return response(peer, id, "result", coreProfile(value), 201);
       }
@@ -450,7 +451,7 @@ export class CoreWebSocketFacade {
         return response(peer, id, "group", coreGroup(value));
       }
       case "add_group": {
-        const value = db.saveGroup(data);
+        const value = db.createGroup(data);
         this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: value.profile_id, group_id: value.id, new_state: { group: coreGroup(value) } });
         return response(peer, id, "group", coreGroup(value), 201);
       }

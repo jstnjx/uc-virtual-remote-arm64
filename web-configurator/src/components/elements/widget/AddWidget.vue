@@ -7,8 +7,8 @@ import type {
 } from "@/types/activity";
 
 import {
-  getComponentPool,
   getActivityComponentPool,
+  getRemoteComponentPool,
 } from "@/composables/components";
 
 import GridItemEdit from "@/components/ui/GridItemEdit.vue";
@@ -58,7 +58,14 @@ defineExpose({
 const types =
   (props.entityType == "activity"
     ? getActivityComponentPool()
-    : getComponentPool()) ?? [];
+    : getRemoteComponentPool()) ?? [];
+const toggleType = computed(() => {
+  // A remote entity needs a known on / off state for its power switch.
+  const supported =
+    props.entityType == "activity" || props.entity.features?.includes("on_off");
+  return supported ? types.find((item) => item.type == "toggle") : undefined;
+});
+const colorWheelType = types.find((item) => item.type == "color_wheel");
 const showAddModal = ref(false);
 const editButton = ref<ActivityUserInterfaceItem | {}>({});
 
@@ -88,8 +95,15 @@ function selectType(item: ActivityUserInterfaceItem) {
     uiItem.size.width = gridCols;
   } else if (item.type == "number") {
     uiItem.size.width = Math.min(gridCols, uiItem.size.width || 2);
+  } else if (item.type == "toggle" || item.type == "color_wheel") {
+    uiItem.size.width = Math.min(gridCols, uiItem.size.width);
+    uiItem.size.height = Math.min(gridRows, uiItem.size.height);
   }
   editButton.value = uiItem;
+  if (item.type == "toggle" && props.entityType != "activity") {
+    // Nothing to select: the switch is complete.
+    changeItem(uiItem);
+  }
 }
 
 function changeItem(item: ActivityUserInterfaceItem) {
@@ -256,6 +270,36 @@ function open() {
         </h4>
         <span class="widget-card__description">
           {{ $t("widget.type.number.description") }}
+        </span>
+      </div>
+      <div
+        v-if="toggleType"
+        class="widget-card"
+        @click="selectType(toggleType)"
+      >
+        <div class="widget-card__image">
+          <i class="fa-regular fa-toggle-on"></i>
+        </div>
+        <h4 class="widget-card__title">
+          {{ $t("widget.type.toggle.title") }}
+        </h4>
+        <span class="widget-card__description">
+          {{ $t("widget.type.toggle.description") }}
+        </span>
+      </div>
+      <div
+        v-if="colorWheelType"
+        class="widget-card"
+        @click="selectType(colorWheelType)"
+      >
+        <div class="widget-card__image">
+          <i class="fa-regular fa-palette"></i>
+        </div>
+        <h4 class="widget-card__title">
+          {{ $t("widget.type.color_wheel.title") }}
+        </h4>
+        <span class="widget-card__description">
+          {{ $t("widget.type.color_wheel.description") }}
         </span>
       </div>
       <!-- <div v-if="types[2] && types[2].type == 'slider'" @click="selectType(types[2])" class="widget-card">

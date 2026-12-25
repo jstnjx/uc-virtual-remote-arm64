@@ -4,7 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { displayName, jsonString, localEntityId, nowIso, parseJson, qualifiedEntityId, randomId, slug } from "../shared/util.js";
 import { entityCommandIds, normalizeButtonMappings } from "../core/device-metadata.js";
 import { mergeWebviewOptions } from "../core/webview.js";
+import { fieldError, limitReached } from "../core/api-errors.js";
+import { boundEntityId, normalizeColorWheelItem, normalizeRemoteUserInterface, normalizeToggleItem, validatePageWidgets } from "../core/ui-widgets.js";
 import { applyEntityOptionsUpdate, mergeDriverOptions, normalizeNumberItem, normalizeSliderItem, validateFeatureTarget } from "../core/entity-options.js";
+
+// Maximum number of profiles, and of pages and groups per profile.
+const PROFILE_LIMIT = 30;
 
 function bool(value) { return Boolean(Number(value)); }
 function rowJson(row, fields = []) {
@@ -73,6 +78,10 @@ function normalizeActivityUiItem(value = {}) {
   } else if (item.type === "media_player") {
     item.media_player_id = String(item.media_player_id || item.mediaPlayerId || item.entity_id || "");
     delete item.mediaPlayerId;
+  } else if (item.type === "toggle") {
+    item.toggle = normalizeToggleItem(item.toggle);
+  } else if (item.type === "color_wheel") {
+    item.color_wheel = normalizeColorWheelItem(item.color_wheel);
   }
   return item;
 }
@@ -97,6 +106,16 @@ function normalizeActivityUserInterface(value = {}) {
     };
   });
   return userInterface;
+}
+
+const widgetsOf = (page) => page?.items || page?.gridCommands || [];
+
+// The widget rules apply when a page is created or updated. A stored page may
+// break them later, e.g. if a driver removes an entity feature: it must not
+// block changes of other settings.
+function changedPages(previous, next) {
+  const stored = new Map((previous?.pages || []).map((page) => [String(page.page_id || page.id), JSON.stringify(widgetsOf(page))]));
+  return (next?.pages || []).filter((page) => stored.get(String(page.page_id || page.id)) !== JSON.stringify(widgetsOf(page)));
 }
 
 export class PlatformDatabase {
@@ -406,6 +425,7 @@ export class PlatformDatabase {
     this.#addColumn("profiles", "restricted INTEGER NOT NULL DEFAULT 0");
     this.#addColumn("profiles", "description TEXT");
     this.#addColumn("pages", "image TEXT");
+    this.#addColumn("pages", "image_dim INTEGER");
     this.#addColumn("api_keys", "active INTEGER NOT NULL DEFAULT 1");
     this.#addColumn("api_keys", "valid_to TEXT");
     this.#addColumn("api_keys", "description TEXT");
@@ -604,6 +624,12 @@ export class PlatformDatabase {
   updateConfiguredEntity(id, patch = {}) {
     const existing = this.getConfiguredEntity(id);
     if (!existing) return null;
+    if (existing.entity_type === "remote" && patch.options?.user_interface) {
+      const userInterface = normalizeRemoteUserInterface(patch.options.user_interface);
+      patch = { ...patch, options: { ...patch.options, user_interface: userInterface } };
+      const remote = { ...existing, ...patch };
+      for (const page of changedPages(existing.options?.user_interface, userInterface)) validatePageWidgets(widgetsOf(page), { remote });
+    }
     const metadata = { ...existing, ...patch, entity_id: id, integration_id: existing.integration_id };
     if(existing.entity_type==="remote" && metadata.options?.user_interface?.pages?.some(page=>(page.items||page.gridCommands||[]).some(item=>item.type==="webview"))) throw Object.assign(new Error("Web View widgets are only supported in activities"),{status:400,code:"VALIDATION_ERROR"});
     const name = displayName(patch.name || existing.name, existing.display_name || id);
@@ -785,6 +811,8 @@ export class PlatformDatabase {
       delete options.entities;
       delete options.entity_ids;
       options.button_mapping = normalizeButtonMappings(options.button_mapping);
+      // A missing option means the default slider feature is active.
+      options.touch_slider ??= { enabled: true };
       const on = parseJson(row.sequence_on_json, []);
       const off = parseJson(row.sequence_off_json, []);
       return {
@@ -818,7 +846,8 @@ export class PlatformDatabase {
 
   getActivity(id) { return this.listActivities().find((item) => item.id === id) || null; }
 
-  saveActivity(input) {
+  // `restore`: stored data of a backup, which is not checked again.
+  saveActivity(input, { restore = false } = {}) {
     const timestamp = nowIso();
     const id = slug(input.id || input.entity_id || displayName(input.name) || randomId("activity-"), "activity");
     const existing = this.getActivity(id);
@@ -845,6 +874,7 @@ export class PlatformDatabase {
       });
     }
     delete options.entities;
+    if (!restore) this.#checkBoundWidgets(options, existing, Boolean(explicitEntities || input.options?.entity_ids));
     const sequences = input.options?.sequences || {};
     const on = input.sequence_on ?? sequences.on ?? existing?.sequence_on ?? [];
     const off = input.sequence_off ?? sequences.off ?? existing?.sequence_off ?? [];
@@ -861,6 +891,25 @@ export class PlatformDatabase {
       existing?.created_at || timestamp, timestamp, integrationId, jsonString(attributes)
     );
     return this.getActivity(id);
+  }
+
+  // Toggle and color wheel widgets need an included entity: a page with
+  // another entity is refused, and a stored widget is removed together with its
+  // included entity.
+  #checkBoundWidgets(options, existing, entitiesChanged) {
+    const included = new Set((options.included_entities || []).map((item) => String(typeof item === "string" ? item : item?.entity_id || item?.id || "")));
+    const changed = new Set(changedPages(existing?.options?.user_interface, options.user_interface));
+    for (const page of options.user_interface.pages) {
+      if (changed.has(page)) {
+        validatePageWidgets(page.items, { included, lookup: (id) => this.getConfiguredEntity(id) });
+      } else if (entitiesChanged) {
+        page.items = page.items.filter((item) => {
+          const id = boundEntityId(item);
+          return id === undefined || included.has(String(id));
+        });
+        page.gridCommands = page.items.map((item) => structuredClone(item));
+      }
+    }
   }
 
   // Entity feature targets of slider items and the touch slider must reference
@@ -1004,6 +1053,16 @@ export class PlatformDatabase {
     return this.getProfile(id);
   }
 
+  // Public create operations: an existing identifier is still updated.
+  createProfile(input) {
+    const id = slug(input.id || input.profile_id || displayName(input.name), "");
+    const profiles = this.listProfiles();
+    if (profiles.length >= PROFILE_LIMIT && !profiles.some((item) => item.id === id)) {
+      throw limitReached(`At most ${PROFILE_LIMIT} profiles can be created`);
+    }
+    return this.saveProfile(input);
+  }
+
   setActiveProfile(id) {
     if (!this.getProfile(id)) throw Object.assign(new Error(`Profile ${id} not found`), { status: 404 });
     this.db.exec("BEGIN");
@@ -1043,6 +1102,7 @@ export class PlatformDatabase {
         profile_id: row.profile_id,
         name: row.name,
         image: row.image || undefined,
+        image_dim: row.image_dim ?? undefined,
         pos: Number(row.sort_order),
         sort_order: Number(row.sort_order),
         columns: Number(row.columns_count),
@@ -1063,17 +1123,21 @@ export class PlatformDatabase {
     const profileId = String(input.profile_id || existing?.profile_id || "default");
     if (!this.getProfile(profileId)) throw Object.assign(new Error(`Profile ${profileId} does not exist`), { status: 404 });
     const items = pageItems(input.items ?? input.elements ?? existing?.items ?? []);
+    const imageDim = input.image_dim ?? existing?.image_dim ?? null;
+    if (imageDim !== null && (!Number.isInteger(imageDim) || imageDim < 0 || imageDim > 80)) {
+      throw fieldError("image_dim", "RANGE", "must be an integer from 0 to 80", { min: 0, max: 80 });
+    }
     this.db.prepare(`
-      INSERT INTO pages (id,profile_id,name,sort_order,columns_count,rows_count,elements_json,image,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO pages (id,profile_id,name,sort_order,columns_count,rows_count,elements_json,image,image_dim,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         profile_id=excluded.profile_id,name=excluded.name,sort_order=excluded.sort_order,
         columns_count=excluded.columns_count,rows_count=excluded.rows_count,elements_json=excluded.elements_json,
-        image=excluded.image,updated_at=excluded.updated_at
+        image=excluded.image,image_dim=excluded.image_dim,updated_at=excluded.updated_at
     `).run(
       id, profileId, String(input.name || existing?.name || id), Number(input.pos ?? input.sort_order ?? existing?.pos ?? 0),
       Number(input.columns ?? existing?.columns ?? 4), Number(input.rows ?? existing?.rows ?? 7), jsonString(items),
-      input.image ?? existing?.image ?? null, existing?.created_at || timestamp, timestamp
+      input.image ?? existing?.image ?? null, imageDim, existing?.created_at || timestamp, timestamp
     );
     return this.getPage(id);
   }
@@ -1082,6 +1146,7 @@ export class PlatformDatabase {
     const pages=this.listPages(profileId);
     const explicit=input.page_id||input.id;
     if(explicit&&this.getPage(slug(explicit,"page"))) throw Object.assign(new Error("Page identifier already exists"),{status:422,code:"VALIDATION_ERROR"});
+    if(pages.length>=PROFILE_LIMIT) throw limitReached(`A profile can hold at most ${PROFILE_LIMIT} pages`);
     const pos=input.pos===undefined?pages.length+1:Number(input.pos);
     if(!Number.isInteger(pos)||pos<1) throw Object.assign(new Error("Page position must be 1-based"),{status:400,code:"VALIDATION_ERROR"});
     const at=Math.min(pos-1,pages.length);
@@ -1134,6 +1199,14 @@ export class PlatformDatabase {
       input.description ?? existing?.description ?? null, jsonString(input.entities ?? existing?.entities ?? []),
       existing?.created_at || timestamp, timestamp);
     return this.getGroup(id);
+  }
+  createGroup(input) {
+    const id = slug(input.id || input.group_id || displayName(input.name), "");
+    const groups = this.listGroups(String(input.profile_id || "default"));
+    if (groups.length >= PROFILE_LIMIT && !groups.some((item) => item.id === id)) {
+      throw limitReached(`A profile can hold at most ${PROFILE_LIMIT} groups`);
+    }
+    return this.saveGroup(input);
   }
   removeGroupReferences(profileId,groupIds) {
     const ids=new Set(groupIds);
@@ -1464,7 +1537,7 @@ export class PlatformDatabase {
         }
       }
       for (const activity of payload.activities || []) {
-        const saved = this.saveActivity(activity);
+        const saved = this.saveActivity(activity, { restore: true });
         const state = activity.state || activity.attributes?.state || "OFF";
         this.setActivityState(saved.id, typeof state === "string" ? state : "OFF");
       }

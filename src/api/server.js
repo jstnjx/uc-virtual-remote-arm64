@@ -8,8 +8,9 @@ import { RESOURCE_RULES, decodeDataUrl, extensionForMime, mimeFromFilename, norm
 import { CORE_SERVICE, formatLogRecords, logBoots, logger, logServices, queryLogRecords, queryLogs } from "../shared/logger.js";
 import { CoreWebSocketFacade } from "../core/websocket-facade.js";
 import { handleCurrentCoreRest } from "./core-rest-current.js";
+import { requireSupportedUiRuntime } from "../core/custom-ui.js";
 import { mergeUiBackground } from "../core/ui-background.js";
-import { createWebview, getWebview, updateWebview, deleteWebview, publicWebview, webviewKind, getWebviewConfig, setWebviewConfig, webviewButtonPresets, redactWebviewPayload } from "../core/webview.js";
+import { createWebview, getWebview, updateWebview, deleteWebview, publicWebview, webviewKind, getWebviewConfig, defaultWebviewConfig, setWebviewConfig, webviewButtonPresets, redactWebviewPayload } from "../core/webview.js";
 import { virtualBatteryStatus, virtualPowerModeStatus, virtualRestPowerStatus } from "../core/virtual-power.js";
 import { acceptWebSocketUpgrade, rejectWebSocketUpgrade } from "../protocol/websocket.js";
 import { convertIrCode } from "../core/ir-converter.js";
@@ -638,7 +639,8 @@ export class PlatformHttpServer {
       if (!response.headersSent) json(response, error.status || 500, {
         code: error.code || (error.status === 502 ? "BAD_GATEWAY" : "INTERNAL_ERROR"),
         message: error.message,
-        error: error.message
+        error: error.message,
+        ...(Array.isArray(error.errors) ? { errors: error.errors } : {})
       });
       else response.end();
     }
@@ -1069,7 +1071,7 @@ export class PlatformHttpServer {
 
     if (pathname === "/api/profiles" && request.method === "GET") return json(response, 200, this.platform.db.listProfiles());
     if (pathname === "/api/profiles" && request.method === "POST") {
-      const record = this.platform.db.saveProfile(await body(request));
+      const record = this.platform.db.createProfile(await body(request));
       this.platform.events.publish("profile.change", record);
       return json(response, 201, record);
     }
@@ -1086,7 +1088,7 @@ export class PlatformHttpServer {
     params = match(pathname, "/api/profiles/:id/groups");
     if (params && request.method === "GET") return json(response, 200, this.platform.db.listGroups(params.id));
     if (params && request.method === "POST") {
-      const record = this.platform.db.saveGroup({ ...(await body(request)), profile_id: params.id });
+      const record = this.platform.db.createGroup({ ...(await body(request)), profile_id: params.id });
       this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: params.id, group_id: record.id, new_state: { group: coreGroup(record) } });
       return json(response, 201, record);
     }
@@ -1114,7 +1116,7 @@ export class PlatformHttpServer {
 
     if (pathname === "/api/groups" && request.method === "GET") return json(response, 200, this.platform.db.listGroups(url.searchParams.get("profile_id")));
     if (pathname === "/api/groups" && request.method === "POST") {
-      const record = this.platform.db.saveGroup(await body(request));
+      const record = this.platform.db.createGroup(await body(request));
       this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: record.profile_id, group_id: record.id, new_state: { group: coreGroup(record) } });
       return json(response, 201, record);
     }
@@ -1193,7 +1195,7 @@ export class PlatformHttpServer {
       if(method==="PATCH") return json(response,200,publicWebview(updateWebview(this.platform,webviewMatch.id,await body(request))));
       if(method==="DELETE"){await deleteWebview(this.platform,webviewMatch.id);return ok(response); }
     }
-    if(pathname==="/cfg/webview"&&method==="GET") return json(response,200,getWebviewConfig(this.platform));
+    if(pathname==="/cfg/webview"&&method==="GET") return json(response,200,url.searchParams.get("default")==="true"?defaultWebviewConfig():getWebviewConfig(this.platform));
     if(pathname==="/cfg/webview"&&method==="PATCH") return json(response,200,setWebviewConfig(this.platform,await body(request)));
     if(pathname==="/cfg/webview/button_presets"&&method==="GET") return json(response,200,webviewButtonPresets());
     if (await handleCurrentCoreRest(this, request, response, pathname, url, { json, body, ok, multipartFile, text })) return;
@@ -1834,7 +1836,7 @@ export class PlatformHttpServer {
     if (pathname === "/profiles" && method === "HEAD") return paginatedHead(response, profileItems(), url);
     if (pathname === "/profiles" && method === "GET") return paginated(response, profileItems(), url);
     if (pathname === "/profiles" && method === "POST") {
-      const value = db.saveProfile(await body(request));
+      const value = db.createProfile(await body(request));
       this.platform.events.publish("profile.change", { event_type: "NEW", profile_id: value.id, new_state: { profile: coreProfile(value) } });
       return json(response, 201, coreProfile(value));
     }
@@ -1914,7 +1916,7 @@ export class PlatformHttpServer {
       const requestedId = String(input.group_id || input.id || "");
       const existing = requestedId ? db.getGroup(requestedId) : null;
       if (existing && existing.profile_id !== params.profile) return json(response, 409, { code: "PROFILE_GROUP_CONFLICT", message: "Group ID already belongs to another profile" });
-      return json(response, 201, coreGroup(db.saveGroup({ ...input, profile_id: params.profile })));
+      return json(response, 201, coreGroup(db.createGroup({ ...input, profile_id: params.profile })));
     }
     if (params && method === "DELETE") {
       const ids=new Set(db.listGroups(params.profile).map(g=>g.id));
@@ -2121,7 +2123,7 @@ export class PlatformHttpServer {
     params = match(pathname, "/docks/devices/:id/update");
     if (params && ["GET", "PUT"].includes(method)) { const item = this.platform.docks.updateCheck(params.id); return item ? json(response, 200, item) : json(response, 404, { code: "NOT_FOUND", message: "Dock not found" }); }
     if (params && method === "POST") { const item = this.platform.docks.startUpdate(params.id); return item ? json(response, 201, item) : json(response, 404, { code: "NOT_FOUND", message: "Dock not found" }); }
-    if (params && method === "DELETE") return json(response, 200, this.platform.docks.abortUpdate(params.id));
+    if (params && method === "DELETE") { const item = this.platform.docks.abortUpdate(params.id); return item ? json(response, 200, item) : json(response, 404, { code: "NOT_FOUND", message: "Dock not found" }); }
     params = match(pathname, "/docks/devices/:id/update/:updateId");
     if (params && method === "GET") { const item = this.platform.docks.updateProgress(params.id, params.updateId); return item ? json(response, 200, item) : json(response, 404, { code: "NOT_FOUND", message: "Dock update not found" }); }
     params = match(pathname, "/docks/devices/:id/ir/send");
@@ -2564,6 +2566,9 @@ export class PlatformHttpServer {
         { component: "web_configurator", installed: Boolean(web.installed), active: Boolean(web.installed), immutable: true, bundled: true, ...(web.installed ? { installation_date: web.published_at, release: { name: { en: "Unfolded.Tools community Web Configurator" }, version: web.version, description: { en: "Unofficial source-built community edition based on the public Web Configurator 2.3.3 source" } } } : {}) }
       ]);
     }
+    // UI runtimes of the firmware for custom UIs. The virtual Remote has none:
+    // a custom UI with a declared runtime is refused, see the upload below.
+    if (pathname === "/system/install/ui/runtimes" && method === "GET") return json(response, 200, { runtimes: [] });
     params = match(pathname, "/system/install/:component");
     if (params) {
       if (!["ui", "web_configurator"].includes(params.component)) return json(response, 404, { code: "NOT_FOUND", message: "Custom component not found" });
@@ -2596,6 +2601,7 @@ export class PlatformHttpServer {
       }
       if (["POST", "PUT"].includes(method)) {
         const upload = await multipartFile(request, MAX_CONFIGURATOR_ARCHIVE);
+        requireSupportedUiRuntime(upload.buffer);
         const directory = path.join(this.platform.dataDir, "custom-components");
         fs.mkdirSync(directory, { recursive: true });
         fs.writeFileSync(path.join(directory, "ui.zip"), upload.buffer);

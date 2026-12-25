@@ -120,7 +120,9 @@ export class DemoModeService {
     }
 
     this.platform.db.replaceAvailableEntities(DEMO_INTEGRATION_ID, definitions);
-    for (const definition of definitions) {
+    // Activities and macros refer to the other entities: configure them last.
+    const composite = (definition) => ["activity", "macro"].includes(definition.entity_type);
+    for (const definition of [...definitions.filter((item) => !composite(item)), ...definitions.filter(composite)]) {
       let configuredEntity;
       if (definition.entity_type === "activity") {
         this.platform.db.deleteConfiguredEntity(demoEntityId(definition.entity_id));

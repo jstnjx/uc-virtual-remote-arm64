@@ -10,7 +10,7 @@ try:
     lib.uc_webview_api_version.restype = ctypes.c_int
     if lib.uc_webview_api_version() != 1:
         raise RuntimeError("libucwebview ABI version 1 required")
-    # Remote UI v0.88.0 uses these optional ABI-1 additions for entity auth,
+    # Remote UI v0.89.0 uses these optional ABI-1 additions for entity auth,
     # cookies, TLS and website settings. A placeholder is not feature parity.
     required = (
         "uc_webview_new_sized", "uc_webview_request_reply",
@@ -24,7 +24,12 @@ try:
     missing = [name for name in required if not hasattr(lib, name)]
     if missing:
         raise RuntimeError("Missing WebView symbols: " + ", ".join(missing))
+    # Optional since library 0.11.0, only for logs.
+    version = "older than 0.11.0"
+    if hasattr(lib, "uc_webview_library_version"):
+        lib.uc_webview_library_version.restype = ctypes.c_char_p
+        version = lib.uc_webview_library_version().decode("utf-8", "replace")
 except (OSError, AttributeError, RuntimeError) as error:
     print("Native WebView unavailable: " + str(error), file=sys.stderr)
     sys.exit(1)
-print("Native WebView ABI-1 and v0.8.0 feature symbols available.")
+print("Native WebView ABI-1 and v0.8.0 feature symbols available (library " + version + ").")

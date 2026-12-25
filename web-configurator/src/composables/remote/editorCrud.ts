@@ -226,6 +226,9 @@ export function useEditorCrud(ctx: EditorCrudContext) {
       ...(newValues.select && { select: newValues.select }),
       ...(newValues.slider && { slider: newValues.slider }),
       ...(newValues.number && { number: newValues.number }),
+      ...(newValues.toggle && { toggle: newValues.toggle }),
+      ...(newValues.color_wheel && { color_wheel: newValues.color_wheel }),
+      ...(newValues.media_player && { media_player: newValues.media_player }),
     };
 
     if (newValues.type === "text") {
@@ -248,12 +251,22 @@ export function useEditorCrud(ctx: EditorCrudContext) {
       newValues.type === "sensor" ||
       newValues.type === "select" ||
       newValues.type === "slider" ||
-      newValues.type === "number"
+      newValues.type === "number" ||
+      newValues.type === "toggle" ||
+      newValues.type === "color_wheel"
     ) {
       item.text = newValues.text;
 
       if (!newValues.text || newValues.text.length < 1) {
         delete item.text;
+      }
+    }
+
+    if (newValues.type === "toggle") {
+      item.icon = newValues.icon;
+
+      if (!newValues.icon) {
+        delete item.icon;
       }
     }
 
@@ -263,7 +276,10 @@ export function useEditorCrud(ctx: EditorCrudContext) {
       newValues.type !== "sensor" &&
       newValues.type !== "select" &&
       newValues.type !== "slider" &&
-      newValues.type !== "number"
+      newValues.type !== "number" &&
+      newValues.type !== "color_wheel" &&
+      // The toggle of a remote entity has no `entity_id`.
+      (newValues.type !== "toggle" || newValues.toggle?.entity_id !== "")
     ) {
       saveableItem.value = true;
     } else if (
@@ -294,6 +310,11 @@ export function useEditorCrud(ctx: EditorCrudContext) {
       newValues.type === "number" &&
       newValues.number?.number_id &&
       newValues.number.number_id.length > 0
+    ) {
+      saveableItem.value = true;
+    } else if (
+      newValues.type === "color_wheel" &&
+      newValues.color_wheel?.entity_id
     ) {
       saveableItem.value = true;
     }

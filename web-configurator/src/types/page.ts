@@ -1,6 +1,7 @@
 export type NewPageData = {
   name: string;
   image?: string;
+  image_dim?: number;
   items?: PageItem[];
   pos?: number;
 };
@@ -10,6 +11,8 @@ export type Page = {
   profile_id: string;
   name: string;
   image: string;
+  /** Darkening of the background image in percent (0 - 80), default 70. */
+  image_dim?: number;
   items: PageItem[];
   pos: number;
 };

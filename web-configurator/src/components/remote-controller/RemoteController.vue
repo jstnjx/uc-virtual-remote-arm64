@@ -181,6 +181,11 @@ const allEntities = computed<ConfiguredEntity[]>(
   () => integrationStorage.configuredEntities,
 );
 
+// The remote darkens the background image of a page by 70 % if not set.
+const DEFAULT_IMAGE_DIM = 70;
+const showDimModal = ref(false);
+const imageDim = ref(DEFAULT_IMAGE_DIM);
+
 const pageOptions = computed(() => {
   const hasBackground =
     activePage.value &&
@@ -202,6 +207,11 @@ const pageOptions = computed(() => {
   ];
 
   if (hasBackground) {
+    options.push({
+      icon: "fa-light fa-circle-half-stroke",
+      label: "customise_remote.pages.options.dim_background",
+      value: "dim_background",
+    });
     options.push({
       icon: "fa-light fa-eye-slash",
       label: "customise_remote.pages.options.remove_background",
@@ -584,6 +594,15 @@ async function savePageName() {
   await updatePage(modifiedPage as Page);
 }
 
+async function saveImageDim() {
+  showDimModal.value = false;
+  if (!activePage.value) return;
+  await updatePage({
+    ...deepClone(activePage.value),
+    image_dim: imageDim.value,
+  } as Page);
+}
+
 async function doChangeBackground(item?: ResourceItem) {
   if (activePage.value == null) {
     return;
@@ -620,6 +639,10 @@ function doPageOption(item: DropdownItem) {
       break;
     case "replace_background":
       showBackgroundModal.value = true;
+      break;
+    case "dim_background":
+      imageDim.value = activePage.value?.image_dim ?? DEFAULT_IMAGE_DIM;
+      showDimModal.value = true;
       break;
     case "remove_background":
       dialogRemoveBackground.value?.open();
@@ -777,6 +800,15 @@ onUnmounted(() => {
               <LoadImage
                 v-if="activePage && activePage.image"
                 :url="getImage(activePage)"
+                :style="{
+                  filter: `brightness(${
+                    1 -
+                    (showDimModal
+                      ? imageDim
+                      : (activePage.image_dim ?? DEFAULT_IMAGE_DIM)) /
+                      100
+                  })`,
+                }"
               />
               <span
                 v-if="activePage"
@@ -896,6 +928,27 @@ onUnmounted(() => {
           {{ $t("ui.cancel") }}
         </button>
         <button class="button button--secondary" @click="savePageName">
+          {{ $t("ui.save") }}
+        </button>
+      </template>
+    </ModalMinimal>
+  </Teleport>
+  <Teleport to="body">
+    <ModalMinimal
+      :show="showDimModal"
+      :name="'modal-dim-background'"
+      :title="$t('customise_remote.pages.options.dim_background')"
+      @close="showDimModal = false"
+    >
+      <label class="remote-controller__dim-background">
+        <input v-model.number="imageDim" type="range" min="0" max="80" />
+        <output>{{ imageDim }}%</output>
+      </label>
+      <template #footer>
+        <button class="button button--tertiary" @click="showDimModal = false">
+          {{ $t("ui.cancel") }}
+        </button>
+        <button class="button button--secondary" @click="saveImageDim">
           {{ $t("ui.save") }}
         </button>
       </template>

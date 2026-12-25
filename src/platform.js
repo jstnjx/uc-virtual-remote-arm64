@@ -100,11 +100,11 @@ export class VirtualRemotePlatform {
       process.env.UCVR_ACTIVE_RELEASE_CHANNEL === "TESTING" && activeCommit
         ? `${bundledVersion}-beta.${activeCommit.slice(0, 7)}`
         : bundledVersion;
-    this.restCoreApiVersion = "0.60.0";
-    this.coreWebSocketApiVersion = "0.53.0";
-    this.integrationApiVersion = "0.20.0-beta";
+    this.restCoreApiVersion = "0.62.0";
+    this.coreWebSocketApiVersion = "0.55.0";
+    this.integrationApiVersion = "0.21.2";
     this.browserRemoteUiCompatibilityVersion = "0.38.4";
-    this.nativeRemoteUiTargetVersion = "0.88.0";
+    this.nativeRemoteUiTargetVersion = "0.89.0";
     this.nativeRemoteUiVersion = null;
     this.remoteUiCompatibilityVersion = this.browserRemoteUiCompatibilityVersion;
     this.locale = process.env.UCVR_LOCALE || "en-US";

@@ -1,3 +1,4 @@
+import { apiError } from "../core/api-errors.js";
 import { nowIso, parseJson, randomId, slug } from "../shared/util.js";
 
 export const LATEST_DOCK_FIRMWARE = "0.10.15";
@@ -204,12 +205,13 @@ export class DockService {
     const dock = this.get(id);
     if (!dock) return null;
     const latest = this.platform.db.getSetting("dock.latest_firmware", LATEST_DOCK_FIRMWARE);
-    const progress = this.db.prepare("SELECT * FROM dock_updates WHERE dock_id=?").get(id);
+    // While an update is in progress, the check only answers with that update.
+    if (this.updateTimers.has(id)) return { dock_id: id, version: dock.version, update_check_enabled: true, update_available: false, update_id: id };
     return {
       dock_id: id,
+      version: dock.version,
       update_check_enabled: true,
       update_available: latest !== dock.version,
-      ...(progress && progress.state === "IN_PROGRESS" ? { update_id: id } : {}),
       firmware_update: latest !== dock.version ? { version: latest, title: { en: `Virtual Dock firmware ${latest}` }, release_notes: { en: "Virtual firmware update simulation." }, download: "DOWNLOADED" } : undefined
     };
   }
@@ -217,38 +219,46 @@ export class DockService {
     const dock = this.get(id);
     const check = this.updateCheck(id);
     if (!dock || !check) return null;
-    if (this.updateTimers.has(id)) return { id };
-    const version = check.firmware_update?.version || dock.version;
+    if (this.updateTimers.has(id)) throw apiError("An update of this dock is already running", { status: 409, code: "CONFLICT" });
+    if (!check.update_available) throw apiError("No update is available for this dock");
+    const { version } = check.firmware_update;
     this.db.prepare("INSERT OR REPLACE INTO dock_updates (dock_id,state,progress,version,error,updated_at) VALUES (?,?,?,?,?,?)")
-      .run(id, "IN_PROGRESS", 0, version, null, nowIso());
+      .run(id, "NEW", 0, version, null, nowIso());
     let progress = 0;
-    this.platform.events.publish("dock.update", { event_type: "START", id, dock_id: id, state: "NEW", progress, version });
+    this.platform.events.publish("dock.update", { event_type: "START", id, dock_id: id, update_id: id, state: "NEW", progress, version });
     const timer = setInterval(() => {
       progress += 25;
       if (progress >= 100) {
         clearInterval(timer); this.updateTimers.delete(id);
         this.update(id, { version });
-        this.db.prepare("UPDATE dock_updates SET state='SUCCESS',progress=100,updated_at=? WHERE dock_id=?").run(nowIso(), id);
-        this.platform.events.publish("dock.update", { event_type: "STOP", id, dock_id: id, state: "OK", progress: 100, version });
+        this.db.prepare("UPDATE dock_updates SET state='OK',progress=100,updated_at=? WHERE dock_id=?").run(nowIso(), id);
+        this.platform.events.publish("dock.update", { event_type: "UPDATE", id, dock_id: id, update_id: id, state: "OK", progress: 100, version });
       } else {
-        this.db.prepare("UPDATE dock_updates SET progress=?,updated_at=? WHERE dock_id=?").run(progress, nowIso(), id);
-        this.platform.events.publish("dock.update", { event_type: "UPDATE", id, dock_id: id, state: "UPLOADING", progress, version });
+        this.db.prepare("UPDATE dock_updates SET state='UPLOADING',progress=?,updated_at=? WHERE dock_id=?").run(progress, nowIso(), id);
+        this.platform.events.publish("dock.update", { event_type: "UPDATE", id, dock_id: id, update_id: id, state: "UPLOADING", progress, version });
       }
     }, 75);
     timer.unref?.();
     this.updateTimers.set(id, timer);
-    return { id };
+    return { id, dock_id: id, update_id: id, version, progress, state: "NEW" };
   }
   updateProgress(id, updateId = id) {
     if (String(updateId) !== String(id)) return null;
     const row = this.db.prepare("SELECT * FROM dock_updates WHERE dock_id=?").get(id);
     if (!row) return null;
-    return { id, dock_id: id, state: row.state, progress: Number(row.progress || 0), version: row.version, error: row.error || undefined, updated_at: row.updated_at };
+    return { id, dock_id: id, update_id: id, state: row.state, progress: Number(row.progress || 0), version: row.version, error: row.error || undefined, updated_at: row.updated_at };
   }
   abortUpdate(id) {
-    const timer = this.updateTimers.get(id); if (timer) clearInterval(timer); this.updateTimers.delete(id);
+    const dock = this.get(id);
+    if (!dock) return null;
+    const timer = this.updateTimers.get(id);
+    // Without a running update nothing is stopped and no event is sent.
+    if (!timer) return { code: "OK" };
+    const version = this.db.prepare("SELECT version FROM dock_updates WHERE dock_id=?").get(id)?.version || dock.version;
+    clearInterval(timer);
+    this.updateTimers.delete(id);
     this.db.prepare("DELETE FROM dock_updates WHERE dock_id=?").run(id);
-    this.platform.events.publish("dock.update", { event_type: "STOP", id, dock_id: id, state: "ERROR", progress: 0, error: "ABORTED" });
+    this.platform.events.publish("dock.update", { event_type: "STOP", id, dock_id: id, update_id: id, version, state: "ERROR", progress: 0, error: "ABORT" });
     return { code: "OK" };
   }
 

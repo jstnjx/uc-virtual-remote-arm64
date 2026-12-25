@@ -650,6 +650,14 @@
           "title": "Slider",
           "description": "Control brightness, volume, position, temperature or a number value."
         },
+        "toggle": {
+          "title": "Toggle",
+          "description": "Switch for the power of an entity, or for mute and shuffle."
+        },
+        "color_wheel": {
+          "title": "Color wheel",
+          "description": "Pick the color of a light."
+        },
         "jump_to_page": {
           "title": "Jump to page",
           "description": "Button that jumps to the specified page."
@@ -694,6 +702,18 @@
           "display_mode_option": { "auto": "Automatic", "slider": "Slider", "stepper": "Stepper" },
           "step": "Step",
           "step_description": "Optional step for this widget. Leave empty to use the step of the entity."
+        },
+        "media_player": {
+          "show_controls": "Show control buttons"
+        },
+        "label_position": "Label position",
+        "label_position_option": { "left": "Left", "top": "Top", "bottom": "Bottom" },
+        "toggle": {
+          "label": "Toggle entity",
+          "feature_option": { "on_off": "Power", "mute": "Mute", "shuffle": "Shuffle" }
+        },
+        "color_wheel": {
+          "label": "Light entity"
         },
         "error": {
           "invalid_size": "Button size is not valid. Please choose a valid size and try again."
@@ -1291,6 +1311,7 @@
           "rename": "Rename",
           "replace_background": "Replace background",
           "add_background": "Add background",
+          "dim_background": "Dim background",
           "remove_background": "Remove background",
           "duplicate": "Duplicate",
           "delete": "Delete"

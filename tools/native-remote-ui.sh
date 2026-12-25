@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Optional upstream Qt UI; the default headless appliance does not require Qt.
 set -euo pipefail
-version=0.88.0
+version=0.89.0
 root="${UCVR_NATIVE_UI_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/ucvr/native-remote-ui}"
 case "$(uname -m)" in
   x86_64|amd64)
     asset="remote-ui-v$version-Linux-x64-static.tar.gz"
-    digest="6a6c8ce3b2b320603d2d1ea45da6c67f144d6f0138f264cf080ce0f6093f3ed3";;
+    digest="e88b90a2127bd94904ea8d1651b60c04862aa5a3dd3440eb2cf3bde5f40adb94";;
   aarch64|arm64)
     asset="remote-ui-v$version-UCR2-static.tar.gz"
-    digest="98e78c641a60c85be9746a1f43e7a3255302619176bc1ed36215cb301abc0386";;
+    digest="936f01d8f38b03930101ec092bb9b1a881015c8dc9cf2db739660084ec8b2c4b";;
   *) echo "Unsupported native UI architecture" >&2; exit 2;;
 esac
 install_root="$root/$version/$(uname -m)"

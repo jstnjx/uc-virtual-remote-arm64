@@ -4,7 +4,7 @@ import { UiCommandDispatcher } from "../src/core/ui-command-dispatcher.js";
 class Peer {static OPEN=1;readyState=1;send(value){this.message=JSON.parse(value);}}
 test("native UI is preferred over simulator even if browser connects later",async()=>{
  const service=new UiCommandDispatcher(),native=new Peer(),browser=new Peer();
- service.register(native,{version:"0.88.0",entity_types:["webview"]},{priority:10});
+ service.register(native,{version:"0.89.0",entity_types:["webview"]},{priority:10});
  service.register(browser,{version:"simulator",entity_types:["webview"]});
  const p=service.execute({entity_type:"webview",cmd_id:"open"});
  assert.equal(browser.message,undefined);

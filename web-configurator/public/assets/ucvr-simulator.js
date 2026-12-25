@@ -57,7 +57,9 @@
     activityOverlaySelectedIndex: 0,
     activeHardwareButton: "",
     activeHardwarePress: "",
-    remoteHoldEntity: null,
+    toggles: new Map(),
+    touchHeld: false,
+    webviewButtons: {},
     selectInteraction: false,
     deferredRefresh: false,
     updatesPaused: false,
@@ -154,7 +156,8 @@
   function escapeHtml(value) {
     const node = document.createElement("span");
     node.textContent = String(value ?? "");
-    return node.innerHTML;
+    // Also used in quoted attributes, e.g. for JSON command parameters.
+    return node.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
   }
 
   function iconClass(item) {
@@ -167,7 +170,8 @@
         "house": "fa-house", "house-blank": "fa-house-blank", "bars": "fa-bars", "play": "fa-play", "pause": "fa-pause",
         "stop": "fa-stop", "power": "fa-power-off", "on": "fa-power-off", "off": "fa-power-off", "remote": "fa-gamepad",
         "mediaplayer": "fa-tv", "media-player": "fa-tv", "sensor": "fa-gauge", "list-dropdown": "fa-list-dropdown",
-        "volume-up": "fa-volume-high", "volume-down": "fa-volume-low", "volume-mute": "fa-volume-xmark", "warning": "fa-triangle-exclamation"
+        "volume-up": "fa-volume-high", "volume-down": "fa-volume-low", "volume-mute": "fa-volume-xmark", "warning": "fa-triangle-exclamation",
+        "power-on": "fa-power-off", "light": "fa-lightbulb", "volume-xmark": "fa-volume-xmark"
       };
       const key = identifier.slice(3);
       if (ucIcons[key]) return ucIcons[key];
@@ -294,6 +298,7 @@
         id: String(page.page_id || page.id),
         title: nameOf(page.name, "Page"),
         image: page.image,
+        imageDim: page.image_dim,
         page
       });
     }
@@ -678,7 +683,6 @@
       } else if (cmdId === "remote.send") {
         cmdId = "remote.send_cmd";
       }
-      if (cmdId === "remote.send_cmd") state.remoteHoldEntity = entityId;
     }
     return request(`/entities/${encodeURIComponent(entityId)}/command`, {
       method: "PUT",
@@ -686,16 +690,77 @@
     });
   }
 
-  async function stopRemoteHold() {
-    const entityId = state.remoteHoldEntity;
-    state.remoteHoldEntity = null;
-    if (!entityId) return;
-    try {
-      await request(`/entities/${encodeURIComponent(entityId)}/command`, {
-        method: "PUT",
-        body: JSON.stringify({ cmd_id: "remote.stop_send", params: {} })
-      });
-    } catch {}
+  // Held buttons (Remote UI 0.89 HoldableEntity): the receiving remote or media
+  // player decides what is sent. A receiver with press-and-hold gets either one
+  // command at the release or only the hold; every other receiver gets the
+  // command at the press, and only volume, D-pad directions and channel repeat.
+  // Repeats carry `press`, and a hold ends with `stop_send`.
+  const HOLD_DELAY_MS = 600;
+  const HOLD_PERIOD_MS = 150;
+  const HOLD_MAX_MS = 30000;
+  const REPEATING_BUTTONS = new Set(["VOLUME_UP", "VOLUME_DOWN", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "CHANNEL_UP", "CHANNEL_DOWN"]);
+  let activeHold = null;
+
+  function holdPlan(entity, command, button = "") {
+    const type = String(entity?.entity_type || "").toLowerCase();
+    if (!["remote", "media_player"].includes(type) || !command?.cmd_id) return null;
+    const params = Object.entries(command.params || {}).filter(([, value]) => value !== undefined && value !== null && value !== "");
+    const simple = !command.cmd_id.startsWith("remote.");
+    let name = "";
+    if (type === "remote") {
+      if (simple) name = command.cmd_id;
+      else if (["remote.send", "remote.send_cmd"].includes(command.cmd_id) && params.length === 1 && params[0][0] === "command") name = String(params[0][1]);
+    } else if (!params.length && !/^(media_player\.)?(on|off|toggle)$/.test(command.cmd_id)) name = command.cmd_id;
+    const shortName = (name || command.cmd_id).split(".").pop().toLowerCase();
+    const power = button === "POWER" || ["on", "off", "toggle"].includes(shortName) || shortName.includes("power");
+    const pressAndHold = (entity.features || []).includes("press_and_hold");
+    const infrared = type === "remote" && entity.integration_id === "uc.main" && simple;
+    const tapOrHold = Boolean(name) && (pressAndHold || infrared);
+    return {
+      entityId: idOf(entity), type, command, name,
+      tapAtRelease: button === "POWER" || tapOrHold || (power && pressAndHold),
+      repeats: !power && (tapOrHold || (button ? REPEATING_BUTTONS.has(button) : Boolean(name)))
+    };
+  }
+
+  function sendHoldRepeat(plan) {
+    if (!plan.name) return sendEntityCommand(plan.entityId, plan.command.cmd_id, plan.command.params);
+    if (plan.type === "remote") return sendEntityCommand(plan.entityId, "remote.send_cmd", { command: plan.name, repeat: 4, press: true });
+    return sendEntityCommand(plan.entityId, plan.name, { press: true });
+  }
+
+  // Start the auto-repeat of a held button or touch.
+  function startHold(plan) {
+    endHold();
+    const hold = { plan, repeated: false, pending: null, started: Date.now(), timer: null };
+    activeHold = hold;
+    if (!plan.repeats) return;
+    const tick = () => {
+      if (activeHold !== hold) return;
+      if (Date.now() - hold.started > HOLD_MAX_MS) { endHold(); return; }
+      hold.timer = setTimeout(tick, HOLD_PERIOD_MS);
+      // A slow command must not queue up repeats.
+      if (hold.pending) return;
+      if (!hold.repeated) toast(`Hold ${plan.name || plan.command.cmd_id}`);
+      hold.repeated = true;
+      hold.pending = sendHoldRepeat(plan).catch((error) => toast(error.message, true)).finally(() => { hold.pending = null; });
+    };
+    hold.timer = setTimeout(tick, HOLD_DELAY_MS);
+  }
+
+  // Returns true if a repeat was sent: the hold was not a tap.
+  function endHold() {
+    const hold = activeHold;
+    activeHold = null;
+    if (!hold) return false;
+    clearTimeout(hold.timer);
+    if (hold.repeated) {
+      Promise.resolve(hold.pending)
+        .then(() => (hold.plan.name ? sendEntityCommand(hold.plan.entityId, `${hold.plan.type}.stop_send`, { command: hold.plan.name }) : undefined))
+        .then(refreshAfterCommand)
+        .catch(() => {});
+    }
+    return hold.repeated;
   }
 
   function navigateScreens(delta) {
@@ -743,11 +808,53 @@
   function reloadFrame(id) {
     for(const frame of display.querySelectorAll("iframe[data-webview-frame]"))if(frame.dataset.webviewFrame===id)frame.src=frame.getAttribute("src");
   }
+  // Button actions of the fullscreen web view: the user override, then the
+  // option of the entity, then the global setting.
+  function webviewButtonAction(button) {
+    const options = state.fullscreenWebview?.entity?.options || {};
+    return options.user?.buttons?.[button] || options.buttons?.[button] || state.webviewButtons[button]
+      || (button === "HOME" ? { action: "function", function: "home" } : button === "BACK" ? { action: "function", function: "close" } : { action: "pass" });
+  }
+  function zoomFullscreenWebview(direction) {
+    const steps = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+    const view = state.fullscreenWebview;
+    view.zoom = direction === 0 ? view.initialZoom
+      : direction > 0 ? steps.find((step) => step > view.zoom) || view.zoom
+        : steps.findLast((step) => step < view.zoom) || view.zoom;
+    const frame = display.querySelector("[data-webview-fullscreen] iframe");
+    if (!frame) return;
+    const factor = view.zoom / 100;
+    Object.assign(frame.style, { width: `${100 / factor}%`, height: `${100 / factor}%`, transform: `scale(${factor})` });
+  }
+  // Returns false if the button keeps its function in the layer below.
+  function pressWebviewButton(button, press) {
+    // A long press of HOME always leaves the web view.
+    if (button === "HOME" && press === "long") { closeFullscreenWebview(); goHome(); return true; }
+    if (["POWER", "VOICE"].includes(button)) return false;
+    const { action, function: name, key } = webviewButtonAction(button);
+    if (action === "pass") return false;
+    const actions = {
+      home: () => { closeFullscreenWebview(); goHome(); },
+      close: closeFullscreenWebview,
+      // The page history of a sandboxed frame isn't accessible.
+      back_or_close: closeFullscreenWebview,
+      reload: () => reloadFrame(state.fullscreenWebview.id),
+      zoom_in: () => zoomFullscreenWebview(1),
+      zoom_out: () => zoomFullscreenWebview(-1),
+      zoom_reset: () => zoomFullscreenWebview(0),
+      none: () => {}
+    };
+    if (action === "function" && actions[name]) actions[name]();
+    else toast(`${key || name} requires the native Web View runtime`, true);
+    return true;
+  }
   async function showFullscreenWebview(entity) {
     if(!entity||!webviewAddress(entity))throw new Error("This Web View requires the native runtime or an accessible HTTP(S) URL.");
     if(state.fullscreenWebview)closeFullscreenWebview();
     const id=idOf(entity),o=entity.options||{},effective={...o,...o.user};
-    state.fullscreenWebview={id,entity};
+    const initialZoom=Math.min(400,Math.max(25,Number(effective.zoom)||100));
+    state.fullscreenWebview={id,entity,zoom:initialZoom,initialZoom};
+    request("/cfg/webview").then((config)=>{state.webviewButtons=config?.buttons||{};}).catch(()=>{});
     const panel=document.createElement("section");panel.dataset.webviewFullscreen="true";panel.className="ucvr-webview-fullscreen";
     panel.innerHTML=`<header><button type="button" data-webview-close aria-label="Close">×</button><strong>${escapeHtml(nameOf(entity.name,"Web View"))}</strong><button type="button" data-webview-reload aria-label="Reload">↻</button></header><div class="ucvr-webview-viewport">${frameMarkup(entity,effective.zoom)}</div>`;
     panel.querySelector("[data-webview-close]").addEventListener("click",closeFullscreenWebview);
@@ -756,6 +863,7 @@
     if(Number(effective.reload_interval)>=10)state.webviewRefreshTimer=setInterval(()=>reloadFrame(id),Number(effective.reload_interval)*1000);
   }
   function syncWebviewSocket() {
+    if(!state.open)endHold();
     if(!state.open){state.webviewSocket?.close();state.webviewSocket=null;if(state.fullscreenWebview)closeFullscreenWebview();return;}
     if(state.webviewSocket&&state.webviewSocket.readyState<2)return;
     const url=new URL(SESSION_BASE+"/ws",location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
@@ -860,6 +968,18 @@
     }
   }
 
+  function goHome() {
+    state.entityControlOpen = false;
+    state.controlEntity = null;
+    state.activityOverlayOpen = false;
+    state.overlayEntity = null;
+    state.remoteMappingEntityId = "";
+    state.remoteMappings = [];
+    state.screenIndex = 0;
+    state.selectedIndex = 0;
+    renderScreen();
+  }
+
   async function localButtonAction(button, press) {
     if (press === "long") return false;
     if (state.entityControlOpen) {
@@ -878,18 +998,7 @@
       if (state.screenIndex !== 0) { state.screenIndex = 0; state.selectedIndex = 0; renderScreen(); }
       return true;
     }
-    if (button === "HOME") {
-      state.entityControlOpen = false;
-      state.controlEntity = null;
-      state.activityOverlayOpen = false;
-      state.overlayEntity = null;
-      state.remoteMappingEntityId = "";
-      state.remoteMappings = [];
-      state.screenIndex = 0;
-      state.selectedIndex = 0;
-      renderScreen();
-      return true;
-    }
+    if (button === "HOME") { goHome(); return true; }
     if (button === "DPAD_LEFT") { navigateScreens(-1); return true; }
     if (button === "DPAD_RIGHT") { navigateScreens(1); return true; }
     if (button === "DPAD_UP") { moveSelection(-1); return true; }
@@ -901,7 +1010,7 @@
   }
 
   async function pressButton(button, press = "short") {
-    if(state.fullscreenWebview){if(["BACK","HOME"].includes(button))closeFullscreenWebview();else if(button==="PLAY")reloadFrame(state.fullscreenWebview.id);return;}
+    if (state.fullscreenWebview && pressWebviewButton(button, press)) return;
     if (state.busy) return;
     const command = commandFromMapping(mappingFor(button), press);
     if (command?.cmd_id) {
@@ -920,6 +1029,7 @@
       }
       return;
     }
+    if (state.fullscreenWebview) return;
     if (await localButtonAction(button, press)) return;
     toast(`No ${press}-press command mapped for ${button.replaceAll("_", " ").toLowerCase()}`);
   }
@@ -1070,7 +1180,9 @@
   }
 
   function activityWidgetEntity(widget) {
-    const id = widget?.webview?.webview_id || widget?.webview_id || widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
+    // A toggle in a remote entity is bound to the remote itself.
+    const remoteToggle = widget?.type === "toggle" && String(overlayOwner()?.entity_type || "").toLowerCase() === "remote" ? idOf(overlayOwner()) : "";
+    const id = remoteToggle || widget?.toggle?.entity_id || widget?.color_wheel?.entity_id || widget?.webview?.webview_id || widget?.webview_id || widget?.slider?.entity_id || widget?.number?.number_id || widget?.sensor?.sensor_id || widget?.select?.select_id || widget?.media_player_id || widget?.light_id || widget?.cover_id || widget?.climate_id || widget?.light?.entity_id || widget?.cover?.entity_id || widget?.climate?.entity_id || widget?.entity_id || widget?.command?.entity_id || "";
     if (!id) return null;
     const direct = state.entities.get(String(id));
     if (direct) return direct;
@@ -1460,6 +1572,171 @@
     return `<span class="ucvr-sim-number">${name}${stepperMarkup(entityId, data, step)}</span>`;
   }
 
+  function widgetLabel(widget, config, entity) {
+    // The item `text` is the label, unless `show_name` asks for the entity name.
+    return config?.show_name ? nameOf(entity?.name, String(widget?.text || "")) : String(widget?.text || "");
+  }
+
+  // Toggle-capable feature of an entity (Core-API doc/ui-widgets.md): the
+  // current state and the command of a tap, or null if not supported.
+  function toggleFeatureData(entity, requestedFeature) {
+    const type = String(entity?.entity_type || "").toLowerCase();
+    const features = new Set(entity?.features || []);
+    const feature = requestedFeature || "on_off";
+    const attributes = entity?.attributes || {};
+    const current = stateOf(entity).toUpperCase();
+    const onOff = (on, toggles = features.has("toggle")) => ({ on, command: { cmd_id: `${type}.${toggles ? "toggle" : on ? "off" : "on"}`, params: {} } });
+    if (feature === "on_off") {
+      if (["switch", "light"].includes(type)) return onOff(current === "ON");
+      if (!features.has("on_off")) return null;
+      if (type === "remote") return onOff(current === "ON");
+      if (type === "media_player") return onOff(["ON", "PLAYING", "PAUSED", "BUFFERING", "STANDBY"].includes(current));
+      if (type === "climate") return onOff(!["", "OFF", "UNKNOWN", "UNAVAILABLE"].includes(current), false);
+    }
+    if (type !== "media_player") return null;
+    if (feature === "mute" && (features.has("mute_toggle") || (features.has("mute") && features.has("unmute")))) {
+      const on = attributes.muted === true;
+      return { on, command: { cmd_id: `media_player.${features.has("mute_toggle") ? "mute_toggle" : on ? "unmute" : "mute"}`, params: {} } };
+    }
+    if (feature === "shuffle" && features.has("shuffle")) {
+      const on = attributes.shuffle === true;
+      return { on, command: { cmd_id: "media_player.shuffle", params: { shuffle: !on } } };
+    }
+    return null;
+  }
+
+  // The switch changes with the tap and follows the entity again when the new
+  // state arrives, or after a few seconds without a confirmation.
+  function shownToggleState(entity, feature, data) {
+    const pending = state.toggles.get(`${idOf(entity)}:${feature || "on_off"}`);
+    return pending ? pending.on : data.on;
+  }
+
+  async function tapToggle(entityId, feature) {
+    const key = `${entityId}:${feature || "on_off"}`;
+    const owner = overlayOwner();
+    const entity = state.entities.get(entityId) || (idOf(owner) === entityId ? owner : null);
+    const data = toggleFeatureData(entity, feature);
+    if (!data || state.toggles.get(key)?.busy) return;
+    const shown = shownToggleState(entity, feature, data);
+    // The command follows the shown state, also if it isn't confirmed yet.
+    const { command } = data;
+    if (shown !== data.on) {
+      if (command.cmd_id.endsWith(".on") || command.cmd_id.endsWith(".off")) command.cmd_id = command.cmd_id.replace(/\.(on|off)$/, shown ? ".off" : ".on");
+      else if (/\.(un)?mute$/.test(command.cmd_id)) command.cmd_id = `media_player.${shown ? "unmute" : "mute"}`;
+      else if ("shuffle" in command.params) command.params.shuffle = !shown;
+    }
+    const pending = { on: !shown, busy: true };
+    state.toggles.set(key, pending);
+    renderScreen();
+    try {
+      await sendEntityCommand(entityId, command.cmd_id, command.params);
+      pending.busy = false;
+      if (entity.options?.readable === false) return;
+      const deadline = Date.now() + 3000;
+      do {
+        await refreshAfterCommand();
+        const next = toggleFeatureData(state.entities.get(entityId), feature);
+        if (!next || next.on === pending.on) break;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } while (state.toggles.get(key) === pending && Date.now() < deadline);
+    } catch (error) { toast(error.message, true); pending.on = !pending.on; }
+    if (state.toggles.get(key) === pending) state.toggles.delete(key);
+    renderScreen();
+  }
+
+  function toggleWidgetMarkup(widget, entity, placement) {
+    const config = widget?.toggle || {};
+    const data = toggleFeatureData(entity, config.feature);
+    if (!data) return `<span class="ucvr-sim-widget__label">Not supported</span>`;
+    const label = widgetLabel(widget, config, entity);
+    const top = config.label_position === "top" || placement.width === 1;
+    const on = shownToggleState(entity, config.feature, data);
+    const icon = widget.icon ? `<span class="ucvr-sim-toggle__icon">${iconMarkup({ icon: widget.icon, entity_type: "button" })}</span>` : "";
+    const text = label ? `<span class="ucvr-sim-toggle__label">${escapeHtml(label)}</span>` : "";
+    return `<button type="button" role="switch" aria-checked="${on}" aria-label="${escapeHtml(label || nameOf(entity?.name, "Toggle"))}" class="ucvr-sim-toggle${top ? " is-top" : ""}${on ? " is-on" : ""}" data-toggle-entity="${escapeHtml(idOf(entity))}" data-toggle-feature="${escapeHtml(config.feature || "")}"${isUnavailable(entity) ? " disabled" : ""}>${icon || text ? `<span class="ucvr-sim-toggle__head">${icon}${text}</span>` : ""}<span class="ucvr-sim-toggle__switch"><span></span></span></button>`;
+  }
+
+  // Hue counter-clockwise from the top, saturation (0..255) from the center.
+  function wheelColor(hue, saturation) {
+    return hsToHex([hue, saturation / 255 * 100]);
+  }
+  function wheelPosition(hue, saturation) {
+    const angle = (90 + hue) * Math.PI / 180;
+    const distance = Math.max(0, Math.min(255, saturation)) / 255 * 50;
+    return { left: `${50 + distance * Math.cos(angle)}%`, top: `${50 - distance * Math.sin(angle)}%` };
+  }
+
+  function colorWheelMarkup(widget, entity) {
+    const config = widget?.color_wheel || {};
+    if (String(entity?.entity_type || "") !== "light" || !(entity.features || []).includes("color")) return `<span class="ucvr-sim-widget__label">Not supported</span>`;
+    const label = widgetLabel(widget, config, entity);
+    const text = label ? `<span class="ucvr-sim-widget__label">${escapeHtml(label)}</span>` : "";
+    const hue = optionalNumber(entity.attributes?.hue);
+    const saturation = optionalNumber(entity.attributes?.saturation);
+    const known = hue !== null && hue !== undefined && saturation !== null && saturation !== undefined;
+    const position = known ? wheelPosition(hue, saturation) : { left: "50%", top: "50%" };
+    const wheel = `<span class="ucvr-sim-wheel__area"><span class="ucvr-sim-wheel__disc${isUnavailable(entity) ? " is-disabled" : ""}" role="slider" aria-label="${escapeHtml(label || nameOf(entity.name, "Color"))}" aria-valuemin="0" aria-valuemax="360" aria-valuenow="${known ? hue : 0}" data-color-wheel="${escapeHtml(idOf(entity))}" data-color-mode="${config.update_mode === "live" ? "live" : "on_release"}"><span class="ucvr-sim-wheel__knob" style="left:${position.left};top:${position.top};background:${known ? wheelColor(hue, saturation) : "#fff"}"${known ? "" : " hidden"}></span></span></span>`;
+    return `<span class="ucvr-sim-wheel">${config.label_position === "bottom" ? wheel + text : text + wheel}</span>`;
+  }
+
+  function bindColorWheel(disc) {
+    let picked = null;
+    let lastSent = 0;
+    let liveTimer = null;
+    const send = () => {
+      lastSent = Date.now();
+      return sendEntityCommand(disc.dataset.colorWheel, "light.on", picked);
+    };
+    const pick = (event) => {
+      const box = disc.getBoundingClientRect();
+      const dx = event.clientX - box.left - box.width / 2;
+      const dy = event.clientY - box.top - box.height / 2;
+      const distance = Math.hypot(dx, dy);
+      const hue = distance ? ((Math.round(Math.atan2(-dy, dx) * 180 / Math.PI - 90) % 360) + 360) % 360 : 0;
+      picked = { hue, saturation: Math.round(Math.min(1, distance / (box.width / 2)) * 255) };
+      const knob = disc.querySelector(".ucvr-sim-wheel__knob");
+      knob.hidden = false;
+      Object.assign(knob.style, wheelPosition(picked.hue, picked.saturation), { background: wheelColor(picked.hue, picked.saturation) });
+      disc.setAttribute("aria-valuenow", String(hue));
+    };
+    disc.addEventListener("pointerdown", (event) => {
+      if (disc.classList.contains("is-disabled")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      disc.setPointerCapture(event.pointerId);
+      state.selectInteraction = true;
+      pick(event);
+    });
+    disc.addEventListener("pointermove", (event) => {
+      if (!picked) return;
+      pick(event);
+      // Live mode sends at most one command per 200 ms.
+      if (disc.dataset.colorMode !== "live" || liveTimer) return;
+      liveTimer = setTimeout(() => { liveTimer = null; send().catch((error) => toast(error.message, true)); }, Math.max(0, 200 - (Date.now() - lastSent)));
+    });
+    disc.addEventListener("pointerup", async (event) => {
+      event.stopPropagation();
+      if (!picked) return;
+      clearTimeout(liveTimer);
+      liveTimer = null;
+      state.selectInteraction = false;
+      try { await send(); await refreshAfterCommand(); } catch (error) { toast(error.message, true); }
+      picked = null;
+    });
+    disc.addEventListener("pointercancel", () => {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+      picked = null;
+      state.selectInteraction = false;
+      renderScreen();
+    });
+  }
+
+  function isUnavailable(entity) {
+    return Boolean(entity) && (entity.available === false || stateOf(entity) === "unavailable");
+  }
+
   function entityVisualData(entity) {
     const type = String(entity?.entity_type || entity?.type || "").toLowerCase();
     const base = {
@@ -1470,11 +1747,11 @@
       available: entity?.available !== false,
       state: stateOf(entity)
     };
-    if (type === "media_player") return { ...base, media: mediaPlayerData(entity) };
+    if (type === "media_player") return { ...base, media: mediaPlayerData(entity), muted: entity?.attributes?.muted, shuffle: entity?.attributes?.shuffle, repeat: entity?.attributes?.repeat, features: entity?.features };
     if (type === "number") return { ...base, number: numberEntityData(entity) };
     if (type === "sensor") return { ...base, decimals: sensorDecimals(entity), value: entityAttribute(entity, "value", "state"), unit: entityAttribute(entity, "unit", "unit_of_measurement", "measurement_unit") };
     if (type === "select") return { ...base, selected: entityAttribute(entity, "current_option", "selected", "value", "state"), options: normalizedOptions(entity?.attributes?.options || entity?.attributes?.available_options || entity?.options?.options || entity?.options?.items) };
-    if (type === "light") return { ...base, brightness: normalizedBrightness(entity), colorTemperature: entityAttribute(entity, "color_temperature", "color_temp", "temperature"), color: stableVisualValue(entityAttribute(entity, "color", "hs_color", "rgb_color")) };
+    if (type === "light") return { ...base, brightness: normalizedBrightness(entity), colorTemperature: entityAttribute(entity, "color_temperature", "color_temp", "temperature"), color: stableVisualValue(entityAttribute(entity, "color", "hs_color", "rgb_color")), hue: entity?.attributes?.hue, saturation: entity?.attributes?.saturation };
     if (type === "cover") return { ...base, position: normalizedCoverPosition(entity) };
     if (type === "climate") return { ...base, climate: climateData(entity) };
     if (type === "remote") return { ...base, pages: entityScreens(entity).map((screen) => ({ id: screen.id, title: screen.title, image: screen.image, page: stableVisualValue(screen.page) })) };
@@ -1494,7 +1771,8 @@
       buttonBacklight: state.settings.button || null,
       displayBrightness: state.settings.display?.brightness ?? 70,
       profile: state.profile ? { id: idOf(state.profile), name: nameOf(state.profile?.name, idOf(state.profile)), icon: state.profile?.icon || "" } : null,
-      screens: state.screens.map((screen) => ({ id: screen.id, title: screen.title, image: screen.image })),
+      screens: state.screens.map((screen) => ({ id: screen.id, title: screen.title, image: screen.image, imageDim: screen.imageDim })),
+      toggles: [...state.toggles].map(([key, pending]) => [key, pending.on]),
       baseScreen: baseScreen ? { id: baseScreen.id, title: baseScreen.title, image: baseScreen.image, page: stableVisualValue(baseScreen.page) } : null,
       baseItems,
       activeActivity: state.activeActivity ? entityVisualData(state.activeActivity) : null,
@@ -1510,7 +1788,26 @@
     }));
   }
 
-  function mediaPlayerMarkup(entity, label) {
+  // Row of control buttons; only supported features are shown. Media browsing
+  // isn't available in the browser simulator.
+  function mediaControlsMarkup(entity) {
+    const features = new Set(entity?.features || []);
+    const attributes = entity?.attributes || {};
+    const entityId = idOf(entity);
+    const controls = [];
+    if (features.has("shuffle")) controls.push(commandButton(entityId, "media_player.shuffle", "Shuffle", "fa-shuffle", { shuffle: attributes.shuffle !== true }, attributes.shuffle === true ? "ucvr-sim-control-button--primary" : ""));
+    if (features.has("repeat")) {
+      const repeat = String(attributes.repeat || "OFF").toUpperCase();
+      controls.push(commandButton(entityId, "media_player.repeat", `Repeat: ${repeat.toLowerCase()}`, "fa-repeat", { repeat: { OFF: "ALL", ALL: "ONE", ONE: "OFF" }[repeat] || "ALL" }, repeat === "OFF" ? "" : "ucvr-sim-control-button--primary"));
+    }
+    const { source, sources } = mediaPlayerData(entity);
+    if (features.has("select_source") && sources.length) {
+      controls.push(`<select aria-label="Source" data-control-select data-control-entity="${escapeHtml(entityId)}" data-control-command="media_player.select_source" data-control-param="source">${sources.map((item) => `<option value="${escapeHtml(item)}"${item === source ? " selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>`);
+    }
+    return controls.length ? `<span class="ucvr-sim-media__controls" data-media-controls>${controls.join("")}</span>` : "";
+  }
+
+  function mediaPlayerMarkup(entity, label, controls = "") {
     const media = mediaPlayerData(entity, label);
     const { artwork, title, artist, album, duration } = media;
     const { playing, position } = mediaPlayerProgress(entity);
@@ -1526,7 +1823,7 @@
       <span class="ucvr-sim-media__progress-block" data-media-progress data-media-entity="${escapeHtml(idOf(entity))}" data-position="${position}" data-duration="${duration}" data-playing="${playing ? "true" : "false"}" data-rendered-at="${Date.now()}">
         <span class="ucvr-sim-media__progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress)}"><span style="width:${progress}%"></span></span>
         <span class="ucvr-sim-media__times"><span data-media-current>${escapeHtml(formatMediaTime(position))}</span><span data-media-remaining>-${escapeHtml(formatMediaTime(remaining))}</span></span>
-      </span>
+      </span>${controls}
     </span>`;
   }
 
@@ -1669,13 +1966,19 @@
       const options = [...new Set([selected, ...(Array.isArray(candidates) ? candidates : [])].filter((value) => value !== undefined && value !== null && String(value).length).map(String))];
       body = `${showName ? `<span class="ucvr-sim-widget__label">${escapeHtml(label || nameOf(entity?.name, "Select"))}</span>` : ""}<select class="ucvr-sim-native-select" data-sim-select data-select-entity="${escapeHtml(entity?.entity_id || widget?.select?.select_id || widget?.entity_id || "")}">${options.map((option) => `<option value="${escapeHtml(option)}"${option === selected ? " selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
     } else if (type === "media_player") {
-      body = mediaPlayerMarkup(entity, label);
+      // The row needs some height; without it the artwork takes the space.
+      const controls = widget.media_player?.show_controls !== false && placement.height / gridHeight >= 0.5 ? mediaControlsMarkup(entity) : "";
+      body = mediaPlayerMarkup(entity, label, controls);
     } else if (["cover", "light", "climate"].includes(type)) {
       body = compactEntityWidgetMarkup(type, entity, label);
     } else if (type === "slider") {
       body = sliderWidgetMarkup(widget, entity, label);
     } else if (type === "number") {
       body = numberWidgetMarkup(widget, entity, label);
+    } else if (type === "toggle") {
+      body = toggleWidgetMarkup(widget, entity, placement);
+    } else if (type === "color_wheel") {
+      body = colorWheelMarkup(widget, entity);
     } else if (type === "numpad") {
       body = numpadMarkup(widget);
     } else {
@@ -1687,9 +1990,10 @@
       command = { entity_id: widget.media_player_id, cmd_id: "media_player.play_pause", params: {} };
     }
     const actionable = Boolean(command?.cmd_id && command?.entity_id);
-    const tag = ["numpad", "select", "cover", "light", "climate", "slider", "number"].includes(type) ? "div" : "button";
+    const tag = ["numpad", "select", "cover", "light", "climate", "slider", "number", "toggle", "color_wheel", "media_player"].includes(type) ? "div" : "button";
+    const mark = isUnavailable(entity) ? '<i class="fa-regular fa-link-slash ucvr-sim-unavailable" title="Unavailable"></i>' : "";
     const accessibleLabel = label || (type === "icon" ? "Command" : "");
-    return `<${tag}${tag === "button" ? ' type="button"' : ""}${accessibleLabel ? ` title="${escapeHtml(accessibleLabel)}" aria-label="${escapeHtml(accessibleLabel)}"` : ""} class="ucvr-sim-activity-widget ucvr-sim-activity-widget--${escapeHtml(type)}${actionable ? " is-actionable" : ""}" style="${style}" data-activity-widget="${index}"${actionable ? ` data-command-entity="${escapeHtml(command.entity_id)}" data-command-id="${escapeHtml(command.cmd_id)}" data-command-params="${escapeHtml(JSON.stringify(command.params || {}))}"` : ""}>${body}</${tag}>`;
+    return `<${tag}${tag === "button" ? ' type="button"' : ""}${accessibleLabel ? ` title="${escapeHtml(accessibleLabel)}" aria-label="${escapeHtml(accessibleLabel)}"` : ""} class="ucvr-sim-activity-widget ucvr-sim-activity-widget--${escapeHtml(type)}${actionable ? " is-actionable" : ""}" style="${style}" data-activity-widget="${index}"${actionable ? ` data-command-entity="${escapeHtml(command.entity_id)}" data-command-id="${escapeHtml(command.cmd_id)}" data-command-params="${escapeHtml(JSON.stringify(command.params || {}))}"` : ""}>${body}${mark}</${tag}>`;
   }
 
   function overlayMarkup() {
@@ -1747,7 +2051,7 @@
       const { playing, position, duration } = mediaPlayerProgress(entity);
       const remaining = duration > 0 ? Math.max(0, duration - position) : 0;
       const progress = duration > 0 ? Math.max(0, Math.min(100, position / duration * 100)) : 0;
-      body = `<div class="ucvr-remoteui-media${media.artwork ? " has-artwork" : ""}"${media.artwork ? ` style="--ucvr-media-art:url('${escapeHtml(media.artwork).replaceAll("'", "%27")}')"` : ""}>
+      body = `<div class="ucvr-remoteui-media${media.artwork ? " has-artwork" : ""}"${media.artwork ? ` style="--ucvr-media-art:url('${escapeHtml(media.artwork.replaceAll("'", "%27"))}')"` : ""}>
         <div class="ucvr-remoteui-media__backdrop"></div>
         <div class="ucvr-remoteui-media__artwork">${media.artwork ? `<img src="${escapeHtml(media.artwork)}" alt="${escapeHtml(media.title)} artwork">` : '<i class="fa-light fa-music"></i>'}</div>
         <div class="ucvr-remoteui-media__copy"><strong><span class="ucvr-sim-marquee__content">${escapeHtml(media.title)}</span></strong><span><span class="ucvr-sim-marquee__content">${escapeHtml(media.artist || media.album || "—")}</span></span></div>
@@ -1882,7 +2186,10 @@
       }));
     }
     for (const widget of display.querySelectorAll("[data-command-id][data-command-entity]")) {
-      bindOnce(widget, "entity-command", () => widget.addEventListener("click", async () => {
+      bindOnce(widget, "entity-command", () => widget.addEventListener("click", async (event) => {
+        // The controls of a media widget aren't a tap on the widget itself.
+        if (event.target.closest("[data-media-controls]") && !widget.closest("[data-media-controls]")) return;
+        if (state.touchHeld) return;
         let params = {};
         try { params = JSON.parse(widget.dataset.commandParams || "{}"); } catch {}
         try {
@@ -1892,6 +2199,30 @@
         } catch (error) { toast(error.message, true); }
       }));
     }
+    // A long touch on a text or icon button is a hold.
+    for (const button of display.querySelectorAll(".ucvr-sim-activity-widget--text[data-command-id],.ucvr-sim-activity-widget--icon[data-command-id]")) {
+      bindOnce(button, "touch-hold", () => button.addEventListener("pointerdown", () => {
+        state.touchHeld = false;
+        let params = {};
+        try { params = JSON.parse(button.dataset.commandParams || "{}"); } catch {}
+        const plan = holdPlan(state.entities.get(button.dataset.commandEntity), { cmd_id: button.dataset.commandId, params });
+        if (!plan?.name || !plan.repeats) return;
+        startHold(plan);
+        const release = () => {
+          removeEventListener("pointerup", release, true);
+          removeEventListener("pointercancel", release, true);
+          // Only the click of this release is swallowed.
+          state.touchHeld = endHold();
+          if (state.touchHeld) setTimeout(() => { state.touchHeld = false; }, 50);
+        };
+        addEventListener("pointerup", release, true);
+        addEventListener("pointercancel", release, true);
+      }));
+    }
+    for (const toggle of display.querySelectorAll("[data-toggle-entity]")) {
+      bindOnce(toggle, "toggle", () => toggle.addEventListener("click", () => tapToggle(toggle.dataset.toggleEntity, toggle.dataset.toggleFeature)));
+    }
+    for (const disc of display.querySelectorAll("[data-color-wheel]")) bindOnce(disc, "color-wheel", () => bindColorWheel(disc));
     for (const select of display.querySelectorAll("[data-sim-select]")) {
       bindOnce(select, "select-interaction", () => {
         const beginInteraction = () => { state.selectInteraction = true; };
@@ -2091,7 +2422,7 @@
         </div>
       </div>
       <div class="remote-controller__display__header">
-        <div class="remote-controller__display__header__body"><div><div class="vue-load-image"><img src="${escapeHtml(backgroundUrl(screen))}" role="presentation" alt=""></div></div><span class="remote-controller__display__header__title">${escapeHtml(screen.title)}</span></div>
+        <div class="remote-controller__display__header__body"><div><div class="vue-load-image"><img src="${escapeHtml(backgroundUrl(screen))}" role="presentation" alt=""${screen.image ? ` style="filter:brightness(${1 - Math.max(0, Math.min(80, finiteNumber(screen.imageDim, 70))) / 100})"` : ""}></div></div><span class="remote-controller__display__header__title">${escapeHtml(screen.title)}</span></div>
       </div>
       <div class="remote-controller__display__list">${itemMarkup}</div>
       ${dots}${overlayMarkup()}${profileSelectorMarkup()}${entityControlMarkup()}`;
@@ -2308,6 +2639,16 @@
   function wireHardwareButton(element, buttonId) {
     let longTimer = null;
     let longTriggered = false;
+    let held = null;
+    // A mapped button without a long-press action is held by its receiver.
+    const heldPlan = () => {
+      if (state.fullscreenWebview && !(["POWER", "VOICE"].includes(buttonId) || webviewButtonAction(buttonId).action === "pass")) return null;
+      const mapping = mappingFor(buttonId);
+      if (!mapping || mapping.long_press || mapping.longPress) return null;
+      const command = commandFromMapping(mapping, "short");
+      const target = command?.entity_id || idOf(buttonControlContext()?.owner);
+      return holdPlan(state.entities.get(target), command, buttonId);
+    };
     element.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       element.setPointerCapture?.(event.pointerId);
@@ -2315,6 +2656,12 @@
       state.activeHardwareButton = buttonId;
       state.activeHardwarePress = "short";
       renderMappingPanel();
+      held = heldPlan();
+      if (held) {
+        if (!held.tapAtRelease) pressButton(buttonId, "short");
+        startHold(held);
+        return;
+      }
       longTimer = setTimeout(() => {
         longTriggered = true;
         state.activeHardwarePress = "long";
@@ -2325,14 +2672,18 @@
     element.addEventListener("pointerup", async () => {
       if (longTimer) clearTimeout(longTimer);
       longTimer = null;
-      if (!longTriggered) await pressButton(buttonId, "short");
-      await stopRemoteHold();
+      if (held) {
+        const { tapAtRelease } = held;
+        held = null;
+        if (!endHold() && tapAtRelease) await pressButton(buttonId, "short");
+      } else if (!longTriggered) await pressButton(buttonId, "short");
       setTimeout(() => { state.activeHardwareButton = ""; state.activeHardwarePress = ""; renderMappingPanel(); }, 220);
     });
     element.addEventListener("pointercancel", async () => {
       if (longTimer) clearTimeout(longTimer);
       longTimer = null;
-      await stopRemoteHold();
+      held = null;
+      endHold();
       state.activeHardwareButton = "";
       state.activeHardwarePress = "";
       renderMappingPanel();
@@ -2478,6 +2829,31 @@
     .ucvr-sim-number-control{display:flex;width:100%;box-sizing:border-box;flex-direction:column;align-items:stretch;padding:1rem 1.25rem}
     .ucvr-sim-number-control .ucvr-sim-stepper__button{width:3.25rem;height:3.25rem;font-size:1.3rem}
     .ucvr-sim-number-control .ucvr-sim-stepper__value{font-size:1.5rem}
+
+    /* Toggle and color wheel widgets, media controls and the unavailable mark */
+    .ucvr-sim-activity-widget{position:relative}
+    .ucvr-sim-unavailable{position:absolute;top:.2rem;right:.2rem;color:#ff5b4f;font-size:.95rem;pointer-events:none}
+    .ucvr-sim-toggle{display:flex;width:100%;height:100%;min-width:0;box-sizing:border-box;align-items:center;justify-content:space-between;gap:.5rem;padding:.25rem .5rem;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
+    .ucvr-sim-toggle.is-top{flex-direction:column;justify-content:center;gap:.3rem;padding:.2rem}
+    .ucvr-sim-toggle:disabled{opacity:.45;cursor:default}
+    .ucvr-sim-toggle__head{display:flex;min-width:0;max-width:100%;align-items:center;gap:.45rem}
+    .ucvr-sim-toggle__icon{position:relative;display:flex;width:1.6rem;height:1.6rem;flex:0 0 1.6rem;align-items:center;justify-content:center;font-size:1.35rem}
+    .ucvr-sim-toggle__icon img{max-width:100%;max-height:100%}
+    .ucvr-sim-toggle__label{overflow:hidden;font-size:1.05rem;text-overflow:ellipsis;white-space:nowrap}
+    .ucvr-sim-toggle__switch{position:relative;display:block;width:3.1rem;height:1.7rem;flex:0 0 auto;border-radius:1rem;background:#3a3f3d;transition:background .15s}
+    .ucvr-sim-toggle__switch>span{position:absolute;top:.2rem;left:.2rem;width:1.3rem;height:1.3rem;border-radius:50%;background:#f7f7f5;transition:transform .15s}
+    .ucvr-sim-toggle.is-on .ucvr-sim-toggle__switch{background:var(--uc-theme-accent,#769990)}
+    .ucvr-sim-toggle.is-on .ucvr-sim-toggle__switch>span{transform:translateX(1.4rem)}
+    .ucvr-sim-toggle:focus-visible{outline:2px solid var(--uc-theme-accent,#769990);outline-offset:-2px}
+    .ucvr-sim-wheel{display:flex;width:100%;height:100%;min-width:0;min-height:0;box-sizing:border-box;flex-direction:column;align-items:center;gap:.25rem;padding:.35rem}
+    .ucvr-sim-wheel__area{display:flex;width:100%;min-height:0;flex:1 1 0;align-items:center;justify-content:center;container-type:size}
+    .ucvr-sim-wheel__disc{position:relative;display:block;width:min(100cqw,100cqh);height:min(100cqw,100cqh);border-radius:50%;background:radial-gradient(closest-side,#fff,#fff0),conic-gradient(#f00,#f0f,#00f,#0ff,#0f0,#ff0,#f00);cursor:crosshair;touch-action:none}
+    .ucvr-sim-wheel__disc.is-disabled{opacity:.45;cursor:default}
+    .ucvr-sim-wheel__knob{position:absolute;width:1.4rem;height:1.4rem;box-sizing:border-box;border:.15rem solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0008;transform:translate(-50%,-50%);pointer-events:none}
+    .ucvr-sim-wheel__knob[hidden]{display:none}
+    .ucvr-sim-media__controls{display:flex;flex:0 0 auto;align-items:center;justify-content:center;gap:.5rem;padding-top:.15rem}
+    .ucvr-sim-media__controls .ucvr-sim-control-button{width:2rem;height:2rem;font-size:.95rem}
+    .ucvr-sim-media__controls select{min-width:0;max-width:9rem;height:2rem;padding:0 .5rem;border:0;border-radius:1rem;background:#222725;color:#f7f7f5;font:inherit;font-size:.85rem}
 
     /* Remote UI entity cards and detail controls */
     .ucvr-remoteui-entity-card,.ucvr-remoteui-group{position:relative!important;display:grid!important;width:calc(100% - .7rem)!important;min-height:5.15rem!important;grid-template-columns:4.25rem minmax(0,1fr) 2.8rem!important;align-items:center!important;gap:.45rem!important;margin:.25rem .35rem!important;padding:.28rem .42rem!important;border:1px solid transparent!important;border-radius:.48rem!important;background:#000!important;color:#f7f7f5!important}

@@ -9,6 +9,8 @@ import ComponentButtonSensor from "@/components/ui/ComponentButtonSensor.vue";
 import ComponentButtonSelect from "@/components/ui/ComponentButtonSelect.vue";
 import ComponentButtonSlider from "@/components/ui/ComponentButtonSlider.vue";
 import ComponentButtonNumber from "@/components/ui/ComponentButtonNumber.vue";
+import ComponentButtonToggle from "@/components/ui/ComponentButtonToggle.vue";
+import ComponentButtonColorWheel from "@/components/ui/ComponentButtonColorWheel.vue";
 
 export function getComponent(type: string) {
   if (type === "icon") {
@@ -31,6 +33,12 @@ export function getComponent(type: string) {
   }
   if (type === "number") {
     return ComponentButtonNumber;
+  }
+  if (type === "toggle") {
+    return ComponentButtonToggle;
+  }
+  if (type === "color_wheel") {
+    return ComponentButtonColorWheel;
   }
   console.warn("Unknown component type: " + type);
   return null;
@@ -112,6 +120,19 @@ export function getComponentPool(): ActivityUserInterfaceItem[] {
   ];
 }
 
+/** The toggle of a remote entity controls the remote itself. */
+export function getRemoteComponentPool(): ActivityUserInterfaceItem[] {
+  return getComponentPool().concat([
+    {
+      type: "toggle",
+      icon: "uc:power-on",
+      toggle: { label_position: "left" },
+      size: { width: 2, height: 1 },
+      location: { x: 0, y: 0 },
+    },
+  ]);
+}
+
 export function getActivityComponentPool(): ActivityUserInterfaceItem[] {
   const activityItems = [
     {
@@ -159,6 +180,35 @@ export function getActivityComponentPool(): ActivityUserInterfaceItem[] {
         display_mode: "auto",
       },
       size: { width: 2, height: 1 },
+      location: {
+        x: 0,
+        y: 0,
+      },
+    },
+    {
+      type: "toggle",
+      text: "",
+      toggle: {
+        entity_id: "",
+        show_name: true,
+        label_position: "left",
+      },
+      size: { width: 2, height: 1 },
+      location: {
+        x: 0,
+        y: 0,
+      },
+    },
+    {
+      type: "color_wheel",
+      text: "",
+      color_wheel: {
+        entity_id: "",
+        show_name: false,
+        label_position: "top",
+        update_mode: "on_release",
+      },
+      size: { width: 3, height: 3 },
       location: {
         x: 0,
         y: 0,

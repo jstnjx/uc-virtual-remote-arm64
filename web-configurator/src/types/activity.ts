@@ -167,10 +167,15 @@ export type ActivityUserInterfaceItem = {
     | "jump"
     | "sensor"
     | "select"
-    | "number";
+    | "number"
+    | "toggle"
+    | "color_wheel";
   icon?: IconIdentifier;
   text?: string;
   media_player_id?: string;
+  media_player?: {
+    show_controls?: boolean;
+  };
   sensor?: {
     sensor_id: string;
     show_label?: boolean;
@@ -182,12 +187,33 @@ export type ActivityUserInterfaceItem = {
   };
   slider?: ActivityUserInterfaceSlider;
   number?: ActivityUserInterfaceNumber;
+  toggle?: ActivityUserInterfaceToggle;
+  color_wheel?: ActivityUserInterfaceColorWheel;
   command?: EntityCommand;
   short_press?: EntityCommand;
   double_press?: EntityCommand;
   long_press?: EntityCommand;
   location: GridLocation;
   size: GridItemSize;
+};
+
+/**
+ * Toggle widget bound to a two-state entity feature. In the user interface of a
+ * remote entity it controls the remote itself and has no `entity_id`.
+ */
+export type ActivityUserInterfaceToggle = {
+  entity_id?: string;
+  feature?: string;
+  show_name?: boolean;
+  label_position?: "left" | "top";
+};
+
+/** Color wheel widget for the hue and saturation of a light. */
+export type ActivityUserInterfaceColorWheel = {
+  entity_id: string;
+  show_name?: boolean;
+  label_position?: "top" | "bottom";
+  update_mode?: "on_release" | "live";
 };
 
 /** Slider widget bound to a slider-capable entity feature. */

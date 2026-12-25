@@ -297,6 +297,110 @@
     }
   }
 
+  // Toggle widget (UC Virtual Remote): icon and label beside or above a switch.
+  &--toggle {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: 0.625rem;
+    background: var(--uc-theme-color-10);
+    padding: 0.25rem 0.625rem;
+    overflow: hidden;
+
+    &__header {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      min-width: 0;
+      max-width: 100%;
+
+      .selected-icon {
+        flex: 0 0 1.5rem;
+        width: 1.5rem;
+        height: 1.5rem;
+      }
+    }
+
+    &__label {
+      font-size: 1rem;
+      color: var(--uc-foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    &__switch {
+      position: relative;
+      flex: 0 0 auto;
+      width: 2.5rem;
+      height: 1.375rem;
+      border-radius: 1rem;
+      background: var(--uc-theme-color-40);
+
+      &::after {
+        content: "";
+        position: absolute;
+        top: 0.1875rem;
+        left: 0.1875rem;
+        width: 1rem;
+        height: 1rem;
+        border-radius: 50%;
+        background: var(--uc-foreground);
+      }
+    }
+
+    &--top {
+      flex-direction: column;
+      justify-content: center;
+      gap: 0.25rem;
+    }
+  }
+
+  // Color wheel widget (UC Virtual Remote).
+  &--color-wheel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 0.625rem;
+    background: var(--uc-theme-color-10);
+    padding: 0.5rem;
+    overflow: hidden;
+
+    &__label {
+      max-width: 100%;
+      font-size: 1rem;
+      color: var(--uc-foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    &__area {
+      display: flex;
+      flex: 1 1 0;
+      justify-content: center;
+      align-items: center;
+      width: 100%;
+      min-height: 0;
+      container-type: size;
+    }
+
+    &__disc {
+      width: min(100cqw, 100cqh);
+      height: min(100cqw, 100cqh);
+      border-radius: 50%;
+      background:
+        radial-gradient(closest-side, #fff, #fff0),
+        conic-gradient(#f00, #f0f, #00f, #0ff, #0f0, #ff0, #f00);
+    }
+
+    &--bottom {
+      flex-direction: column-reverse;
+    }
+  }
+
   // Number widget (UC Virtual Remote): slider or stepper.
   &--number {
     display: flex;

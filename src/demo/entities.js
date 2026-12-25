@@ -73,13 +73,15 @@ function mediaPlayerDefinition() {
     "uc:tv",
     [
       "on_off", "toggle", "play_pause", "play", "pause", "stop", "next", "previous",
-      "volume_up_down", "volume", "mute_toggle", "select_source", "select_sound_mode", "seek",
+      "volume_up_down", "volume", "mute_toggle", "shuffle", "repeat", "select_source", "select_sound_mode", "seek",
       "dpad", "home", "menu", "media_browse", "media_search"
     ],
     {
       state: "PLAYING",
       volume: 34,
       muted: false,
+      shuffle: false,
+      repeat: "OFF",
       media_title: media.title,
       media_artist: media.artist,
       media_album: media.album,
@@ -119,7 +121,7 @@ function activityDefinition(mediaPlayer) {
       last_started: isoNow()
     },
     {
-      included_entities: [includedMediaPlayer],
+      included_entities: [includedMediaPlayer, demoEntityId("light_living_room")],
       button_mapping: [
         { button: "POWER", short_press: { entity_id: mediaPlayerId, cmd_id: "media_player.toggle" } },
         { button: "VOLUME_UP", short_press: { entity_id: mediaPlayerId, cmd_id: "media_player.volume_up" } },
@@ -187,6 +189,32 @@ function activityDefinition(mediaPlayer) {
               slider: { entity_id: demoEntityId("cover_living_room"), feature: "position", style: "buttons" },
               location: { x: 2, y: 3 },
               size: { width: 2, height: 1 }
+            }
+          ]
+        }, {
+          page_id: "light",
+          name: translated("Light"),
+          grid: { width: 4, height: 6 },
+          items: [
+            {
+              type: "toggle",
+              icon: "uc:light",
+              toggle: { entity_id: demoEntityId("light_living_room"), show_name: true },
+              location: { x: 0, y: 0 },
+              size: { width: 4, height: 1 }
+            },
+            {
+              type: "color_wheel",
+              color_wheel: { entity_id: demoEntityId("light_living_room"), update_mode: "live" },
+              location: { x: 0, y: 1 },
+              size: { width: 4, height: 4 }
+            },
+            {
+              type: "toggle",
+              text: "Mute TV",
+              toggle: { entity_id: mediaPlayerId, feature: "mute" },
+              location: { x: 0, y: 5 },
+              size: { width: 4, height: 1 }
             }
           ]
         }]

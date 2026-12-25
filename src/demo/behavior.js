@@ -15,8 +15,19 @@ function applyMedia(attributes, media) {
   attributes.media_image_url = media.artwork;
   attributes.artwork_url = media.artwork;
   attributes.media_position = 0;
+  attributes.media_position_updated_at = isoNow();
   attributes.media_duration = Number(media.duration || 240);
   return attributes;
+}
+// The position runs while playing: take a new snapshot whenever the state changes.
+function setPlayback(attributes, state) {
+  const updatedAt = Date.parse(attributes.media_position_updated_at || "");
+  if (String(attributes.state).toUpperCase() === "PLAYING" && Number.isFinite(updatedAt)) {
+    const position = Number(attributes.media_position || 0) + (Date.now() - updatedAt) / 1000;
+    attributes.media_position = Math.round(clamp(position, 0, Number(attributes.media_duration || position)));
+  }
+  attributes.media_position_updated_at = isoNow();
+  attributes.state = state;
 }
 function chance(probability = 0.5) { return Math.random() < probability; }
 function adjacentMedia(currentTitle, direction = 1) {
@@ -117,6 +128,7 @@ export function randomizeDemoAttributes(entityRecord) {
       const state = String(attributes.state || "OFF").toUpperCase();
       if (state === "PLAYING") {
         attributes.media_position = Number(attributes.media_position || 0) + randomInteger(4, 7);
+        attributes.media_position_updated_at = isoNow();
         if (attributes.media_position >= Number(attributes.media_duration || 240) || chance(0.06)) {
           applyMedia(attributes, adjacentMedia(attributes.media_title, 1));
         }
@@ -176,6 +188,10 @@ export function applyDemoCommand(entityRecord, commandId, params = {}) {
         if (params?.color_temperature !== undefined) attributes.color_temperature = Math.round(clamp(params.color_temperature, 0, 100));
         if (params?.hue !== undefined) attributes.hue = Math.round(clamp(params.hue, 0, 360));
         if (params?.saturation !== undefined) attributes.saturation = Math.round(clamp(params.saturation, 0, 255));
+        if (params?.hue !== undefined || params?.saturation !== undefined) {
+          attributes.hs_color = [attributes.hue, Math.round(Number(attributes.saturation || 0) / 2.55)];
+          attributes.color = { hue: attributes.hue, saturation: attributes.hs_color[1] };
+        }
       }
       break;
     case "off": attributes.state = "OFF"; break;
@@ -263,9 +279,9 @@ export function applyDemoCommand(entityRecord, commandId, params = {}) {
       attributes.state = attributes.current_option;
       break;
     }
-    case "play_pause": attributes.state = String(attributes.state).toUpperCase() === "PLAYING" ? "PAUSED" : "PLAYING"; break;
-    case "play": attributes.state = "PLAYING"; break;
-    case "pause": attributes.state = "PAUSED"; break;
+    case "play_pause": setPlayback(attributes, String(attributes.state).toUpperCase() === "PLAYING" ? "PAUSED" : "PLAYING"); break;
+    case "play": setPlayback(attributes, "PLAYING"); break;
+    case "pause": setPlayback(attributes, "PAUSED"); break;
     case "next":
       applyMedia(attributes, adjacentMedia(attributes.media_title, 1));
       break;
@@ -278,7 +294,12 @@ export function applyDemoCommand(entityRecord, commandId, params = {}) {
     case "mute_toggle": attributes.muted = !Boolean(attributes.muted); break;
     case "mute": attributes.muted = true; break;
     case "unmute": attributes.muted = false; break;
-    case "seek": attributes.media_position = Math.max(0, Number(params.media_position ?? params.position ?? 0)); break;
+    case "seek":
+      attributes.media_position = Math.max(0, Number(params.media_position ?? params.position ?? 0));
+      attributes.media_position_updated_at = isoNow();
+      break;
+    case "shuffle": attributes.shuffle = Boolean(params.shuffle ?? !attributes.shuffle); break;
+    case "repeat": attributes.repeat = String(params.repeat ?? "OFF"); break;
     case "select_source": attributes.source = String(params.source); break;
     case "select_sound_mode": attributes.sound_mode = String(params.mode); break;
     case "send_cmd":

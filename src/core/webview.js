@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { fieldError, limitReached } from "./api-errors.js";
 import { coreEntity } from "./models.js";
 
 export const WEBVIEW_OWNER = "uc_web.main";
@@ -14,17 +15,41 @@ function urlOf(value) {
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || String(value).length > 2048) fail("Web view URL must be HTTP(S), without credentials");
   return url;
 }
-function mergeButtons(previous={}, patch) {
+// Buttons of the Remote 3 in the fullscreen web view with their default action.
+// The color buttons exist only on the Remote Two; POWER and VOICE are fixed.
+const PASS={action:"pass"}, key=k=>({action:"key",key:k}), fn=f=>({action:"function",function:f});
+const defaultButtons=Object.freeze({
+  BACK:fn("close"),HOME:fn("home"),
+  DPAD_UP:key("ArrowUp"),DPAD_DOWN:key("ArrowDown"),DPAD_LEFT:key("ArrowLeft"),DPAD_RIGHT:key("ArrowRight"),DPAD_MIDDLE:key("Enter"),
+  VOLUME_UP:fn("zoom_in"),VOLUME_DOWN:fn("zoom_out"),CHANNEL_UP:fn("page_up"),CHANNEL_DOWN:fn("page_down"),
+  MUTE:PASS,PREV:PASS,PLAY:PASS,NEXT:PASS,STOP:PASS,RECORD:PASS,MENU:key("ContextMenu")
+});
+const remoteTwoButtons=new Set(["RED","GREEN","YELLOW","BLUE"]);
+const buttonFunctions=new Set(["zoom_in","zoom_out","zoom_reset","scroll_up","scroll_down","page_up","page_down","top","bottom","back","forward","back_or_close","reload","stop","close","home","toggle_navigation","focus_next","focus_previous","none"]);
+const buttonKeys=new Set(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter","Escape","Backspace","Tab","PageUp","PageDown","Home","End","ContextMenu","BrowserBack","BrowserForward","BrowserRefresh","BrowserStop","BrowserHome","Exit","AudioVolumeUp","AudioVolumeDown","AudioVolumeMute","ChannelUp","ChannelDown","MediaPlayPause","MediaPlay","MediaPause","MediaStop","MediaRecord","MediaRewind","MediaFastForward","MediaTrackPrevious","MediaTrackNext","ColorF0Red","ColorF1Green","ColorF2Yellow","ColorF3Blue"]);
+function buttonAction(value) {
+  if (!plain(value)) return null;
+  const {action}=value;
+  if (action==="pass") return own(value,"key")||own(value,"function")?null:{action};
+  if (action==="key") return buttonKeys.has(value.key)&&!own(value,"function")?{action,key:value.key}:null;
+  if (action==="function") return buttonFunctions.has(value.function)&&!own(value,"key")?{action,function:value.function}:null;
+  return null;
+}
+// `driver`: a driver uses the same definition for all Remote models, buttons of
+// another model are ignored.
+function mergeButtons(previous={}, patch, field="options.buttons", driver=false) {
   if (patch === null) return undefined;
   if (!plain(patch)) fail("Invalid web view buttons");
   const result = {...previous};
   for (const [key,value] of Object.entries(patch)) {
-    if (!/^[A-Z_]+$/.test(key) || ["HOME","POWER","VOICE"].includes(key)) fail("Invalid web view button");
-    if (value === null) delete result[key];
-    else {
-      if (!plain(value) || !["pass","key","function"].includes(value.action)) fail("Invalid button action");
-      result[key] = structuredClone(value);
-    }
+    const invalid=message=>{throw fieldError(`${field}.${key}`,"INVALID",message);};
+    const otherModel=driver&&remoteTwoButtons.has(key);
+    if (!own(defaultButtons,key)&&!otherModel) invalid("not a configurable web view button of this Remote");
+    if (value === null) { delete result[key]; continue; }
+    const action=buttonAction(value);
+    if (!action) invalid("invalid button action");
+    if (key==="HOME"&&action.action==="pass") invalid("HOME can't be passed to the layer below");
+    if (!otherModel) result[key]=action;
   }
   return result;
 }
@@ -36,7 +61,7 @@ function validateDisplay(o) {
   if (own(o,"background_color") && !/^#[0-9a-f]{6}$/i.test(o.background_color)) fail("Invalid background color");
   if (own(o,"user_agent") && !/^[ -~]{1,256}$/.test(o.user_agent)) fail("Invalid user agent");
 }
-export function mergeWebviewOptions(previous={}, patch={}, editable=true) {
+export function mergeWebviewOptions(previous={}, patch={}, editable=true, driver=false) {
   if (!plain(patch)) fail("Invalid web view options");
   const next = structuredClone(previous);
   if (!editable) {
@@ -49,7 +74,7 @@ export function mergeWebviewOptions(previous={}, patch={}, editable=true) {
         for (const [k,v] of Object.entries(patch.user)) {
           if (!["zoom","reload_interval","show_navigation","buttons"].includes(k)) fail("Invalid user override");
           if (v===null) delete user[k];
-          else user[k]=k==="buttons"?mergeButtons(user.buttons,v):v;
+          else user[k]=k==="buttons"?mergeButtons(user.buttons,v,"options.user.buttons"):v;
         }
         validateDisplay(user); next.user=user;
       }
@@ -61,7 +86,7 @@ export function mergeWebviewOptions(previous={}, patch={}, editable=true) {
     if (!keys.has(key)) fail("Unknown web view option");
     if (key==="user") { if (value!==null&&(!plain(value)||Object.keys(value).length)) fail("User web views cannot have overrides"); continue; }
     if (value===null) { delete next[key]; continue; }
-    if (key==="buttons") { next.buttons=mergeButtons(next.buttons,value); continue; }
+    if (key==="buttons") { next.buttons=mergeButtons(next.buttons,value,"options.buttons",driver); continue; }
     if (key==="auth"||key==="cookies"||key==="tls") continue;
     next[key]=value;
   }
@@ -125,7 +150,7 @@ export function normalizeDriverWebviewEntity(entity) {
   if(!plain(entity.options)) fail("Web view options required");
   if(entity.features?.length)fail("Web view entities have no features");
   const {user:_user,editable:_editable,...options}=entity.options;
-  return {...entity,features:[],options:{...mergeWebviewOptions({},options),editable:false}};
+  return {...entity,features:[],options:{...mergeWebviewOptions({},options,true,true),editable:false}};
 }
 export function redactWebviewOptions(options={}) {
   const result=structuredClone(options||{});
@@ -157,7 +182,7 @@ export function publicWebview(entity,overview=false) {
 export function createWebview(platform,input) {
   const db=platform.db;
   if (!input?.name || !(typeof input.name==="string"?input.name.trim():Object.values(input.name).some(v=>typeof v==="string"&&v.trim()))) fail("Web view name is required");
-  if (db.listConfiguredEntities(WEBVIEW_OWNER).filter(e=>e.entity_type==="webview").length>=1000) fail("Maximum 1000 user web views");
+  if (db.listConfiguredEntities(WEBVIEW_OWNER).filter(e=>e.entity_type==="webview").length>=1000) throw limitReached("At most 1000 user-defined web views can be created");
   const clone=input.clone_from?getWebview(platform,input.clone_from):null;
   if (clone&&webviewKind(clone)!=="USER") fail("Integration web views cannot be cloned",422);
   const options=mergeWebviewOptions(clone?.options||{},input.options||{});
@@ -210,18 +235,23 @@ export async function deleteWebview(platform,id) {
   }
 }
 const configDefaults={allow_invalid_certificates:false,color_scheme:"dark",website_data:"keep",buttons:{}};
-export function getWebviewConfig(platform) {return {...configDefaults,...platform.db.getSetting("webview_config",{})};}
+// The stored settings hold only the changed buttons; a response contains every
+// button with its configured or default action.
+const storedWebviewConfig=platform=>({...configDefaults,...platform.db.getSetting("webview_config",{})});
+const withDefaultButtons=value=>({...value,buttons:structuredClone({...defaultButtons,...value.buttons})});
+export function getWebviewConfig(platform) {return withDefaultButtons(storedWebviewConfig(platform));}
+export function defaultWebviewConfig() {return withDefaultButtons(configDefaults);}
 export function setWebviewConfig(platform,patch) {
-  const value=getWebviewConfig(platform);
+  const value=storedWebviewConfig(platform);
   for(const [key,v] of Object.entries(patch||{})) {
     if (!own(configDefaults,key)) fail("Invalid web view setting");
-    if(key==="buttons") value.buttons=mergeButtons(value.buttons,v)||{};
+    if(key==="buttons") value.buttons=mergeButtons(value.buttons,v,"buttons")||{};
     else value[key]=v===null?configDefaults[key]:v;
   }
   if(typeof value.allow_invalid_certificates!=="boolean"||!["light","dark"].includes(value.color_scheme)||!["keep","clear_cache_on_close","clear_all_on_close"].includes(value.website_data)) fail("Invalid web view configuration");
   platform.db.setSetting("webview_config",value);
-  platform.events.publish("configuration.change",{event_type:"CHANGE",key:"webview",new_state:value});
-  return value;
+  platform.events.publish("configuration.change",{event_type:"CHANGE",key:"webview",new_state:withDefaultButtons(value)});
+  return withDefaultButtons(value);
 }
 export function webviewButtonPresets() {
   const preset=(id,action,entries)=>({id,buttons:Object.fromEntries(Object.entries(entries).map(([button,v])=>[button,{action,[action==="function"?"function":"key"]:v}]))});

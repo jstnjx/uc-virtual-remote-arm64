@@ -89,6 +89,7 @@ export default class ServiceProfiles
       profile_id: profile.profile_id,
       name: page.name,
       image: page.image,
+      image_dim: page.image_dim,
       items: page.items,
       pos: page.pos,
     };

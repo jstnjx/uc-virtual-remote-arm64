@@ -231,7 +231,9 @@ export function useEditorDrag(ctx: EditorDragContext) {
       element.type === "sensor" ||
       element.type === "select" ||
       element.type === "slider" ||
-      element.type === "number"
+      element.type === "number" ||
+      element.type === "color_wheel" ||
+      (element.type === "toggle" && !element.toggle?.entity_id)
         ? false
         : true;
     if (mouseInGrid) {
@@ -323,7 +325,9 @@ export function useEditorDrag(ctx: EditorDragContext) {
       element.type === "sensor" ||
       element.type === "select" ||
       element.type === "slider" ||
-      element.type === "number"
+      element.type === "number" ||
+      element.type === "color_wheel" ||
+      (element.type === "toggle" && !element.toggle?.entity_id)
         ? false
         : true;
     findLoop: for (let y = 0; y < gridSize.height; y++) {

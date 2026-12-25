@@ -48,6 +48,7 @@ import UCSelect from "@/components/ui/UCSelect.vue";
 import GridItemEdit from "@/components/ui/GridItemEdit.vue";
 import AppDialog from "@/components/elements/AppDialog.vue";
 import AddWidget from "@/components/elements/widget/AddWidget.vue";
+import { COLOR_WHEEL_MIN_SIZE } from "@/composables/toggleWidget";
 import GridSize from "@/components/ui/GridSize.vue";
 import RemoteButtonLayout from "@/components/remote-controller/RemoteButtonLayout.vue";
 import TabMenu from "@/components/ui/TabMenu.vue";
@@ -906,13 +907,19 @@ function getGridItemMinSize(type = "icon", pageInd: number, height = false) {
     return mediaMinHeight || 3;
   } else if (type === "media_player") {
     return pages.value[pageInd]?.grid?.width || 4;
+  } else if (type === "color_wheel") {
+    return COLOR_WHEEL_MIN_SIZE;
   }
 
   return 1;
 }
 
 function isDangling(item: ActivityUserInterfaceItem) {
-  return danglingEntities.value.includes(item.command?.entity_id);
+  return danglingEntities.value.includes(
+    item.toggle?.entity_id ??
+      item.color_wheel?.entity_id ??
+      item.command?.entity_id,
+  );
 }
 
 async function executeButtonCommand(item: ActivityUserInterfaceItem) {
@@ -1220,7 +1227,9 @@ onMounted(async () => {
                             item.item.type === 'media_player' ||
                             item.item.type === 'sensor' ||
                             item.item.type === 'slider' ||
-                            item.item.type === 'number',
+                            item.item.type === 'number' ||
+                            item.item.type === 'toggle' ||
+                            item.item.type === 'color_wheel',
                         }"
                         @click="executeButtonCommand(item.item)"
                       >

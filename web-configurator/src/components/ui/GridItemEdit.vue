@@ -53,6 +53,13 @@ import {
   numberEntityData,
   sliderFeaturesOf,
 } from "@/composables/numberEntity";
+import {
+  COLOR_WHEEL_LABEL_POSITIONS,
+  COLOR_WHEEL_MIN_SIZE,
+  DEFAULT_TOGGLE_FEATURE,
+  TOGGLE_LABEL_POSITIONS,
+  toggleFeaturesOf,
+} from "@/composables/toggleWidget";
 
 const { sleep } = useTiming();
 
@@ -131,6 +138,11 @@ const sliderMin = ref<string | number>(props.settings.slider?.min ?? "");
 const sliderMax = ref<string | number>(props.settings.slider?.max ?? "");
 const numberShowName = ref(props.settings.number?.show_name ?? false);
 const numberStep = ref<string | number>(props.settings.number?.step ?? "");
+const toggleShowName = ref(props.settings.toggle?.show_name ?? false);
+const colorWheelShowName = ref(props.settings.color_wheel?.show_name ?? false);
+const mediaShowControls = ref(
+  props.settings.media_player?.show_controls ?? true,
+);
 
 const optionalParamsStatus = ref<Record<string, any>>({});
 
@@ -152,6 +164,10 @@ const elSliderSelect =
   useTemplateRef<InstanceType<typeof WidgetEntitySelect>>("elSliderSelect");
 const elNumberSelect =
   useTemplateRef<InstanceType<typeof WidgetEntitySelect>>("elNumberSelect");
+const elToggleSelect =
+  useTemplateRef<InstanceType<typeof WidgetEntitySelect>>("elToggleSelect");
+const elColorWheelSelect =
+  useTemplateRef<InstanceType<typeof WidgetEntitySelect>>("elColorWheelSelect");
 const elRemoteCommandSelect = useTemplateRef<
   InstanceType<typeof RemoteCommandSelect>
 >("elRemoteCommandSelect");
@@ -209,8 +225,12 @@ const minButtonHeight = computed(() => {
     return mediaMinHeight || 3;
   }
 
-  return 1;
+  return minButtonWidth.value;
 });
+
+const minButtonWidth = computed(() =>
+  props.settings.type === "color_wheel" ? COLOR_WHEEL_MIN_SIZE : 1,
+);
 
 const showPopupBody = computed(() => {
   const { type, media_player_id, sensor, select } = props.settings;
@@ -387,6 +407,80 @@ function openNumberSelect() {
   elNumberSelect.value?.open();
 }
 
+// Toggle and color wheel widgets (UC Virtual Remote implementation).
+const toggleFeatureOptions = computed(() =>
+  toggleFeaturesOf(cachedEntity(localSettings.value.toggle?.entity_id)).map(
+    (feature) => ({
+      label: t(`widget.popup.toggle.feature_option.${feature}`, feature),
+      value: feature,
+    }),
+  ),
+);
+const toggleLabelOptions = computed(() =>
+  optionList(TOGGLE_LABEL_POSITIONS, "widget.popup.label_position_option"),
+);
+const colorWheelLabelOptions = computed(() =>
+  optionList(COLOR_WHEEL_LABEL_POSITIONS, "widget.popup.label_position_option"),
+);
+
+// The widget has its entity, or controls the remote entity it belongs to.
+const boundWidgetReady = computed(() => {
+  const { type, toggle, color_wheel } = localSettings.value;
+  if (type === "toggle") {
+    return props.entityType !== "activity" || Boolean(toggle?.entity_id);
+  }
+  return type !== "color_wheel" || Boolean(color_wheel?.entity_id);
+});
+
+function cachedEntity(id?: string) {
+  return id ? integrationStorage.findCachedEntity(id) : undefined;
+}
+
+function boundEntityName(id: string) {
+  const entity = cachedEntity(id);
+  return entity ? translatedProperty(entity.name) : getNameById(id);
+}
+
+function changeToggleOption(key: string, value: unknown) {
+  localSettings.value.toggle = {
+    ...localSettings.value.toggle,
+    [key]: value,
+  };
+  emitChange();
+}
+
+function changeColorWheelOption(key: string, value: unknown) {
+  if (!localSettings.value.color_wheel) return;
+  localSettings.value.color_wheel = {
+    ...localSettings.value.color_wheel,
+    [key]: value,
+  };
+  emitChange();
+}
+
+function doToggleEntitySelect(entity: IncludedEntity) {
+  if (!entity.entity_id) return;
+  const features = toggleFeaturesOf(entity as ConfiguredEntity);
+  const current = localSettings.value.toggle?.feature;
+  const feature =
+    current && features.includes(current) ? current : (features[0] ?? "");
+  localSettings.value.toggle = {
+    ...localSettings.value.toggle,
+    entity_id: entity.entity_id,
+    // The default feature is used without `feature`.
+    feature: feature === DEFAULT_TOGGLE_FEATURE ? undefined : feature,
+  };
+  emitChange();
+}
+
+function changeMediaShowControls() {
+  localSettings.value.media_player = {
+    ...localSettings.value.media_player,
+    show_controls: mediaShowControls.value,
+  };
+  emitChange();
+}
+
 const maxButtonHeight = computed(() => {
   return validHeight(localSettings.value.size.height + 1)
     ? null
@@ -495,7 +589,9 @@ function emitChange() {
     (message.type === EntityType.sensor ||
       message.type === EntityType.select ||
       message.type === "slider" ||
-      message.type === EntityType.number) &&
+      message.type === EntityType.number ||
+      message.type === "toggle" ||
+      message.type === "color_wheel") &&
     typeof message.text != "undefined" &&
     message.text.length < 1
   ) {
@@ -586,7 +682,9 @@ function updateText() {
     localSettings.value.type === EntityType.sensor ||
     localSettings.value.type === EntityType.select ||
     localSettings.value.type === "slider" ||
-    localSettings.value.type === EntityType.number
+    localSettings.value.type === EntityType.number ||
+    localSettings.value.type === "toggle" ||
+    localSettings.value.type === "color_wheel"
   ) {
     localSettings.value.text = text.value;
     emitChange();
@@ -631,7 +729,7 @@ function validWith(newWidth: number) {
   }
 
   return (
-    newWidth >= 1 &&
+    newWidth >= minButtonWidth.value &&
     newWidth <= defaultLimits.width.max &&
     localSettings.value.location.x + newWidth <= defaultLimits.width.max &&
     props.validateSize({
@@ -649,7 +747,7 @@ function validHeight(newHeight: number) {
   }
 
   return (
-    newHeight >= 1 &&
+    newHeight >= minButtonWidth.value &&
     newHeight <= defaultLimits.height.max &&
     localSettings.value.location.y + newHeight <= defaultLimits.height.max &&
     props.validateSize({
@@ -1027,6 +1125,17 @@ onMounted(async () => {
     openNumberSelect();
   }
 
+  if (props.addItem && !boundWidgetReady.value) {
+    (props.settings.type === "toggle"
+      ? elToggleSelect
+      : elColorWheelSelect
+    ).value?.open();
+  }
+
+  if (["toggle", "color_wheel"].includes(props.settings.type)) {
+    integrationStorage.getConfiguredToggleEntities(false).catch(console.error);
+  }
+
   if (
     props.settings.type === "slider" &&
     configuredSliderEntities.value.list.length < 1 &&
@@ -1120,6 +1229,20 @@ onMounted(async () => {
             />
           </div>
         </div>
+        <div
+          v-if="localSettings.type === 'toggle' && boundWidgetReady"
+          class="widget-popup__field widget-popup__field--icon"
+        >
+          <label>{{ $t("widget.popup.icon") }}</label>
+          <div class="widget-setting widget-setting--icon">
+            <IconSelect
+              :key="`toggle-${localSettings.icon || ''}`"
+              :value="localSettings.icon || ''"
+              :fallback="'fa-light fa-toggle-on'"
+              :change-callback="setIcon"
+            />
+          </div>
+        </div>
         <template
           v-if="localSettings.type === 'select' && localSettings.select"
         >
@@ -1144,7 +1267,13 @@ onMounted(async () => {
               !sliderShowName) ||
             (localSettings.type === 'number' &&
               localSettings.number?.number_id &&
-              !numberShowName)
+              !numberShowName) ||
+            (localSettings.type === 'toggle' &&
+              boundWidgetReady &&
+              !toggleShowName) ||
+            (localSettings.type === 'color_wheel' &&
+              boundWidgetReady &&
+              !colorWheelShowName)
           "
           class="widget-popup__field widget-popup__field--text"
         >
@@ -1196,6 +1325,13 @@ onMounted(async () => {
             :activity="entity"
             :entity-type="EntityType.media_player"
             @select="doMediaPlayerEntitySelect"
+          />
+          <UCToggle
+            v-if="localSettings.media_player_id"
+            v-model="mediaShowControls"
+            :label="$t('widget.popup.media_player.show_controls')"
+            :full-w="true"
+            @change="changeMediaShowControls"
           />
         </div>
         <template
@@ -1511,6 +1647,126 @@ onMounted(async () => {
             />
           </template>
         </template>
+        <template v-else-if="localSettings.type === 'toggle'">
+          <div
+            v-if="entityType === 'activity'"
+            class="widget-popup__command-wrapper"
+            :class="{
+              'widget-popup__command-wrapper--minimal':
+                !localSettings.toggle?.entity_id,
+            }"
+          >
+            <CommandField
+              :id="localSettings.toggle?.entity_id"
+              :entity-type="entityType"
+              :name="boundEntityName(localSettings.toggle?.entity_id || '')"
+              :entity="
+                getIntegrationNameById(localSettings.toggle?.entity_id || '')
+              "
+              :extended-command-select="true"
+              :label="$t('widget.popup.toggle.label')"
+              @open-command-select="elToggleSelect?.open()"
+            />
+            <WidgetEntitySelect
+              :key="localSettings.toggle?.entity_id || $t('ui.none')"
+              ref="elToggleSelect"
+              :value="localSettings.toggle?.entity_id || ''"
+              :activity="entity"
+              :entity-type="'toggle'"
+              @select="doToggleEntitySelect"
+            />
+          </div>
+          <template v-if="boundWidgetReady">
+            <WidgetOptionSelect
+              v-if="toggleFeatureOptions.length > 1"
+              :label="$t('ui.feature')"
+              :value="localSettings.toggle?.feature || DEFAULT_TOGGLE_FEATURE"
+              :options="toggleFeatureOptions"
+              @change="
+                (value: string) =>
+                  changeToggleOption(
+                    'feature',
+                    value === DEFAULT_TOGGLE_FEATURE ? undefined : value,
+                  )
+              "
+            />
+            <UCToggle
+              v-model="toggleShowName"
+              :label="$t('widget.popup.select.show_entity_name')"
+              :full-w="true"
+              @change="changeToggleOption('show_name', toggleShowName)"
+            />
+            <WidgetOptionSelect
+              :label="$t('widget.popup.label_position')"
+              :value="localSettings.toggle?.label_position || 'left'"
+              :options="toggleLabelOptions"
+              @change="
+                (value: string) => changeToggleOption('label_position', value)
+              "
+            />
+          </template>
+        </template>
+        <template
+          v-else-if="
+            localSettings.type === 'color_wheel' && localSettings.color_wheel
+          "
+        >
+          <div
+            class="widget-popup__command-wrapper"
+            :class="{
+              'widget-popup__command-wrapper--minimal':
+                !localSettings.color_wheel.entity_id,
+            }"
+          >
+            <CommandField
+              :id="localSettings.color_wheel.entity_id"
+              :entity-type="entityType"
+              :name="boundEntityName(localSettings.color_wheel.entity_id)"
+              :entity="
+                getIntegrationNameById(localSettings.color_wheel.entity_id)
+              "
+              :extended-command-select="true"
+              :label="$t('widget.popup.color_wheel.label')"
+              @open-command-select="elColorWheelSelect?.open()"
+            />
+            <WidgetEntitySelect
+              :key="localSettings.color_wheel.entity_id || $t('ui.none')"
+              ref="elColorWheelSelect"
+              :value="localSettings.color_wheel.entity_id"
+              :activity="entity"
+              :entity-type="'color_wheel'"
+              @select="
+                (selected: IncludedEntity) =>
+                  changeColorWheelOption('entity_id', selected.entity_id)
+              "
+            />
+          </div>
+          <template v-if="localSettings.color_wheel.entity_id">
+            <UCToggle
+              v-model="colorWheelShowName"
+              :label="$t('widget.popup.select.show_entity_name')"
+              :full-w="true"
+              @change="changeColorWheelOption('show_name', colorWheelShowName)"
+            />
+            <WidgetOptionSelect
+              :label="$t('widget.popup.label_position')"
+              :value="localSettings.color_wheel.label_position || 'top'"
+              :options="colorWheelLabelOptions"
+              @change="
+                (value: string) =>
+                  changeColorWheelOption('label_position', value)
+              "
+            />
+            <WidgetOptionSelect
+              :label="$t('widget.popup.slider.update_mode')"
+              :value="localSettings.color_wheel.update_mode || 'on_release'"
+              :options="sliderUpdateModeOptions"
+              @change="
+                (value: string) => changeColorWheelOption('update_mode', value)
+              "
+            />
+          </template>
+        </template>
         <div
           v-else-if="localSettings.type !== 'numpad'"
           class="widget-popup__command-wrapper"
@@ -1641,7 +1897,9 @@ onMounted(async () => {
               localSettings.select?.select_id) &&
             (localSettings.type !== 'slider' ||
               localSettings.slider?.entity_id) &&
-            (localSettings.type !== 'number' || localSettings.number?.number_id)
+            (localSettings.type !== 'number' ||
+              localSettings.number?.number_id) &&
+            boundWidgetReady
           "
           class="widget-popup__field widget-popup__field--size"
         >
@@ -1651,7 +1909,7 @@ onMounted(async () => {
           <div class="widget-setting widget-setting--width">
             <UCStepper
               v-model="localSettings.size.width"
-              :min="1"
+              :min="minButtonWidth"
               :max="maxButtonWidth || limits.width.max"
               @change="changeButtonWidth"
             />
@@ -1670,6 +1928,7 @@ onMounted(async () => {
               localSettings.slider?.entity_id) &&
             (localSettings.type !== 'number' ||
               localSettings.number?.number_id) &&
+            boundWidgetReady &&
             localSettings.type !== 'numpad'
           "
           class="widget-popup__field widget-popup__field--size"

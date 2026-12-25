@@ -226,7 +226,8 @@ const COMMANDS = [
     param("temperature", "Temperature", "number")
   ]),
   command("climate.set_mode", "climate", "set_mode", "Set mode", ["set_mode", "hvac_mode"], [
-    param("mode", "Mode", "selection", { items: { source: "attributes", field: "options" } })
+    param("mode", "Mode", "selection", { items: { source: "attributes", field: "options" } }),
+    param("temperature", "Temperature", "number", { optional: true })
   ]),
 
   command("select.select_option", "select", "select_option", "Select option", ["select_option"], [
@@ -239,9 +240,9 @@ const COMMANDS = [
 
   command("remote.send_cmd", "remote", "send_cmd", "Send command", ["send_cmd"], [
     param("command", "Command", "selection", { items: { source: "options", field: "simple_commands" } }),
-    param("repeat", "Repeat", "number", { min: 1, default: 1, optional: true }),
-    param("delay", "Delay", "number", { min: 0, default: 100, optional: true }),
-    param("hold", "Hold", "number", { min: 0, default: 0, optional: true })
+    param("repeat", "Repeat", "number", { min: 0, max: 100, default: 1, optional: true }),
+    param("delay", "Delay", "number", { min: 0, max: 10000, default: 100, optional: true }),
+    param("hold", "Hold", "number", { min: 0, max: 10000, default: 0, optional: true })
   ]),
   command("remote.on", "remote", "on", "Turn on", ["on_off"]),
   command("remote.off", "remote", "off", "Turn off", ["on_off"]),

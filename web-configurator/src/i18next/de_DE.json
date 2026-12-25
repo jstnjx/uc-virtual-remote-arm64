@@ -650,6 +650,14 @@
           "title": "Schieberegler",
           "description": "Helligkeit, Lautstärke, Position, Temperatur oder einen Zahlenwert steuern."
         },
+        "toggle": {
+          "title": "Schalter",
+          "description": "Schaltet eine Entität, die Stummschaltung oder die Zufallswiedergabe."
+        },
+        "color_wheel": {
+          "title": "Farbrad",
+          "description": "Farbe eines Lichts auswählen."
+        },
         "jump_to_page": {
           "title": "Zur Seite springen",
           "description": "Schaltfläche, die zur angegebenen Seite springt."
@@ -694,6 +702,18 @@
           "display_mode_option": { "auto": "Automatisch", "slider": "Schieberegler", "stepper": "Stepper" },
           "step": "Schrittweite",
           "step_description": "Optionale Schrittweite für dieses Bedienelement. Leer lassen für die Schrittweite der Entität."
+        },
+        "media_player": {
+          "show_controls": "Bedientasten anzeigen"
+        },
+        "label_position": "Position der Beschriftung",
+        "label_position_option": { "left": "Links", "top": "Oben", "bottom": "Unten" },
+        "toggle": {
+          "label": "Schalter Entität",
+          "feature_option": { "on_off": "Ein / Aus", "mute": "Stumm", "shuffle": "Zufallswiedergabe" }
+        },
+        "color_wheel": {
+          "label": "Licht Entität"
         },
         "error": {
           "invalid_size": "Schaltflächengröße ist ungültig. Bitte wähle eine gültige Größe und versuche es erneut."
@@ -1291,6 +1311,7 @@
           "rename": "Umbenennen",
           "replace_background": "Hintergrund ersetzen",
           "add_background": "Hintergrund hinzufügen",
+          "dim_background": "Hintergrund abdunkeln",
           "remove_background": "Hintergrund entfernen",
           "duplicate": "Duplizieren",
           "delete": "Löschen"

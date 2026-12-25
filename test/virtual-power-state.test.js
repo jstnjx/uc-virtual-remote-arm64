@@ -30,6 +30,7 @@ test("virtual Remote power contract is permanently awake and externally powered"
   });
   assert.deepEqual(virtualRestPowerStatus(), {
     mode: "NORMAL",
+    battery: { capacity: 100, status: "CHARGING", power_supply: true },
     power_supply: true,
     standby_timeout_sec: 0,
     standby_inhibitors: false,

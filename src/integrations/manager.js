@@ -4,6 +4,10 @@ import { displayName, localEntityId, qualifiedEntityId, sleep } from "../shared/
 import { logger } from "../shared/logger.js";
 import { entityCommandMetadata } from "../core/device-metadata.js";
 import { normalizeDriverWebviewEntity } from "../core/webview.js";
+import { fieldError } from "../core/api-errors.js";
+import { DriverClock, isLocalDriverUrl, withMediaPosition } from "../core/media-position.js";
+import { holdCommand } from "../core/press-and-hold.js";
+import { sanitizeDriverRemoteEntity } from "../core/ui-widgets.js";
 import { clampNumber, driverOptions, mergeDriverOptions, numberOptions } from "../core/entity-options.js";
 
 const log = logger("integration-manager");
@@ -21,6 +25,25 @@ function prepareNumberCommand(entity, commandId, params) {
     const step = Number(params.step);
     if (!Number.isFinite(step) || step < 0.000001) delete params.step;
     else params.step = step;
+  }
+}
+
+// Limits of the media browsing and `play_media` parameters.
+function validateMediaParameters(parameters = {}) {
+  for (const [name, max] of [["media_id", 2048], ["media_type", 255]]) {
+    const value = parameters?.[name];
+    if (typeof value === "string" && value.length > max) {
+      throw fieldError(name, "LENGTH", `must not be longer than ${max} characters`, { max });
+    }
+  }
+}
+
+// Value ranges of the remote send commands: the Remote doesn't send others.
+function validateSendParameters(params = {}) {
+  for (const [name, max] of [["repeat", 100], ["delay", 10000], ["hold", 10000]]) {
+    const value = params?.[name];
+    if (value === undefined || value === null || value === "") continue;
+    if (!(Number(value) >= 0 && Number(value) <= max)) throw fieldError(name, "RANGE", `must be from 0 to ${max}`, { min: 0, max });
   }
 }
 
@@ -96,6 +119,7 @@ export class IntegrationManager {
     this.connections = new Map();
     this.reconnectTimers = new Map();
     this.backgroundTasks = new Set();
+    this.driverClocks = new Map();
     this.stopping = false;
   }
 
@@ -250,7 +274,7 @@ export class IntegrationManager {
         const localIds = [...new Set(configured.map((entity) => entity.local_id))];
         await connection.subscribe(localIds).catch((error) => log.warn(`${id} subscribe failed:`, error.message));
         const states = await connection.getEntityStates(localIds).catch(() => []);
-        for (const state of states) this.#applyState(recordId, state);
+        for (const state of states) this.#applyState(recordId, state, { snapshot: true });
       }
       return updated;
     } catch (error) {
@@ -292,6 +316,11 @@ export class IntegrationManager {
     return deleted;
   }
 
+  #driverEntity(id, entity) {
+    return sanitizeDriverRemoteEntity(normalizeDriverWebviewEntity(entity), (reason) =>
+      log.warn(`${id} removed an invalid user interface item of ${entity?.entity_id}:`, reason));
+  }
+
   async fetchAvailable(id) {
     if (this.platform.demo?.isIntegration(id)) return this.platform.demo.availableEntities();
     const namespaceId = String(id);
@@ -299,7 +328,7 @@ export class IntegrationManager {
     const connection = await this.#connection(namespaceId);
     const incoming = await connection.getAvailableEntities();
     const entities=[];
-    for(const entity of incoming||[]) { try {entities.push(normalizeDriverWebviewEntity(entity));} catch(error){log.warn("Ignoring invalid driver Web View:",error.message);} }
+    for(const entity of incoming||[]) { try {entities.push(this.#driverEntity(id,entity));} catch(error){log.warn("Ignoring invalid driver Web View:",error.message);} }
     const stored = this.platform.db.replaceAvailableEntities(namespaceId, entities);
     this.platform.events.publish("entities.available", { integration_id: namespaceId, count: stored.length });
     for (const entity of entities || []) this.#applyDriverDefinition(namespaceId, entity);
@@ -366,7 +395,7 @@ export class IntegrationManager {
         this.#background(this.#syncConfiguredSubscriptions(resolved.record_id, { initialDelayMs: 500 }));
       }
       const states = await connection.getEntityStates([localId]).catch(() => []);
-      for (const state of states) this.#applyState(resolved.record_id, state);
+      for (const state of states) this.#applyState(resolved.record_id, state, { snapshot: true });
     }
     this.platform.events.publish("entity.created", entity);
     return entity;
@@ -392,9 +421,14 @@ export class IntegrationManager {
       if (!this.platform.webviewCommand) throw Object.assign(new Error("No web view UI connected"),{status:503});
       return this.platform.webviewCommand({entity_id:entityId,entity_type:"webview",cmd_id:cmd,params});
     }
+    const hold = holdCommand(entity, commandId, params);
+    if (hold.ignore) return { code: 200 };
+    params = hold.params;
     const definition = commandDefinition(entity, commandId);
-    const driverCommandId = definition?.cmd_id || commandId;
+    const driverCommandId = definition?.cmd_id || (/^(remote|media_player)\.stop_send$/.test(commandId) ? "stop_send" : commandId);
     const completedParams = completeCommandParams(entity, definition, params);
+    if (entity.entity_type === "remote") validateSendParameters(completedParams);
+    if (entity.entity_type === "media_player") validateMediaParameters(completedParams);
     if (entity.entity_type === "number") prepareNumberCommand(entity, driverCommandId, completedParams);
     if (this.platform.demo?.isIntegration(entity.integration_id)) {
       const demoResult = await this.platform.demo.command(entityId, driverCommandId, completedParams);
@@ -442,6 +476,7 @@ export class IntegrationManager {
     if (entity.entity_type !== "media_player") throw Object.assign(new Error(`${entityId} is not a media player`), { status: 422 });
     if (this.platform.demo?.isIntegration(entity.integration_id)) return this.platform.demo.browseMedia(entityId, parameters);
     const connection = await this.#connection(entity.integration_id);
+    validateMediaParameters(parameters);
     return connection.browseMedia(entity.local_id, parameters);
   }
 
@@ -451,6 +486,7 @@ export class IntegrationManager {
     if (entity.entity_type !== "media_player") throw Object.assign(new Error(`${entityId} is not a media player`), { status: 422 });
     if (this.platform.demo?.isIntegration(entity.integration_id)) return this.platform.demo.searchMedia(entityId, parameters);
     const connection = await this.#connection(entity.integration_id);
+    validateMediaParameters(parameters);
     return connection.searchMedia(entity.local_id, parameters);
   }
 
@@ -573,7 +609,7 @@ export class IntegrationManager {
         break;
       case "entity_available": {
         try {
-          const entity=normalizeDriverWebviewEntity(data.entity||data);
+          const entity=this.#driverEntity(id,data.entity||data);
           for (const namespaceId of this.#namespacesForConnection(id)) {
             const stored = this.platform.db.upsertAvailableEntity(namespaceId, entity);
             this.platform.events.publish("entity.available", stored);
@@ -617,17 +653,28 @@ export class IntegrationManager {
     }
   }
 
-  #applyState(integrationId, data) {
+  #applyState(integrationId, data, { snapshot = false } = {}) {
     const normalized = statePayload(data);
     if (!normalized.id) return;
     const localId = localEntityId(integrationId, normalized.id);
     const targets = this.#configuredForConnection(integrationId).filter((entity) =>
       entity.local_id === localId || entity.entity_id === qualifiedEntityId(entity.integration_id, normalized.id)
     );
-    for (const configured of targets) {
-      const updated = this.platform.db.updateEntityAttributes(configured.entity_id, normalized.attributes);
+    const now = Date.now();
+    for (const [index, configured] of targets.entries()) {
+      const attributes = configured.entity_type === "media_player"
+        ? withMediaPosition(configured.attributes, normalized.attributes, { clock: this.#driverClock(integrationId), now, snapshot, learn: !snapshot && index === 0 })
+        : normalized.attributes;
+      const updated = this.platform.db.updateEntityAttributes(configured.entity_id, attributes);
       this.platform.events.publish("entity.change", updated);
     }
+  }
+
+  // Drivers in this appliance share the clock of the Core.
+  #driverClock(recordId) {
+    if (isLocalDriverUrl(this.platform.db.getIntegration(recordId)?.url)) return null;
+    if (!this.driverClocks.has(recordId)) this.driverClocks.set(recordId, new DriverClock());
+    return this.driverClocks.get(recordId);
   }
 
   #background(promise) {

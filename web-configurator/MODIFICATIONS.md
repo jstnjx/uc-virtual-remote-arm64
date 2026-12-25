@@ -83,6 +83,14 @@ The retained and modified artwork inventory is documented in [`ARTWORK.md`](ARTW
 - Removed the Coffee Machine demo entity.
 - Renamed the demo fan to `Air Circulator`.
 
+## Core-API 0.62 user interface features
+
+- Added toggle and color wheel widgets to the activity editor, and a power switch to the remote editor.
+- Added the setting for the control buttons of a media widget and the dimming of a page background.
+- Added both widgets, the media controls, web view button actions and the unavailable mark to the simulator.
+- Held simulator buttons follow the press-and-hold behavior of Remote UI 0.89 and newer.
+- Fixed simulator page buttons that lost their command parameters because quotes were not escaped.
+
 ## Runtime packaging
 
 - Bundled the source-built configurator as an immutable UC Virtual Remote application component.

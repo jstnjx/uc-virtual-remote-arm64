@@ -176,6 +176,7 @@ async function duplicatePage(index: number) {
   const newPage: NewPageData = {
     name: pageToDuplicate.name + " - copy",
     image: pageToDuplicate.image || "",
+    image_dim: pageToDuplicate.image_dim,
     items: pageToDuplicate.items || [],
   };
 

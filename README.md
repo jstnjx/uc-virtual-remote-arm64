@@ -66,10 +66,13 @@ Source builds happen in the internal Docker daemon for the host architecture. Pr
 
 ### Virtual Remote Core
 
-- Remote Core REST API compatibility through `0.57.2`
-- Remote Core WebSocket API compatibility through `0.50.3`
-- Integration API compatibility through `0.17.1-beta`
+- Remote Core REST API compatibility through `0.62.0`
+- Remote Core WebSocket API compatibility through `0.55.0`
+- Integration API compatibility through `0.21.2`
 - Number entities (`number`) with slider and stepper display, user display overrides, and the `slider` and `number` activity UI widgets
+- `toggle` and `color_wheel` UI widgets, optional media widget controls and dimmed page backgrounds
+- Web Views with configurable physical buttons, including HOME
+- Press-and-hold remotes and media players (`press_and_hold` feature)
 - Activity and macro readiness checks, asynchronous backup jobs, and stopping running sequences
 - Persistent entities, activities, macros, profiles, pages, groups, resources, and button mappings
 - Remote 3-style configuration and state handling
@@ -331,7 +334,7 @@ Updating the appliance does not remove native integration packages, native integ
 
 ## Native Remote UI (optional)
 
-The pinned upstream Remote UI v0.88.0 can be installed and launched on a graphical Linux host using `tools/native-remote-ui.sh`. Native Web Views require the compatible external firmware library `libucwebview.so.1` and WPE runtime. See [native UI setup](docs/NATIVE_REMOTE_UI.md) for prerequisites, token configuration, ABI checks and browser fallback limitations.
+The pinned upstream Remote UI v0.89.0 can be installed and launched on a graphical Linux host using `tools/native-remote-ui.sh`. Native Web Views require the compatible external firmware library `libucwebview.so.1` and WPE runtime. See [native UI setup](docs/NATIVE_REMOTE_UI.md) for prerequisites, token configuration, ABI checks and browser fallback limitations.
 
 ## Web Configurator source and licensing
 

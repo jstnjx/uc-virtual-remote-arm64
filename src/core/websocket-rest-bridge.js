@@ -182,6 +182,7 @@ function restError(result) {
   return Object.assign(new Error(payload.message || payload.error || `REST request failed with ${result.status}`), {
     status: result.status,
     errorCode: payload.code && payload.code !== "INTERNAL_ERROR" ? payload.code : undefined,
+    errors: Array.isArray(payload.errors) ? payload.errors : undefined,
   });
 }
 

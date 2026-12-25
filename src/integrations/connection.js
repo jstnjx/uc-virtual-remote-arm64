@@ -21,6 +21,8 @@ export class IntegrationProtocolError extends Error {
     this.name = "IntegrationProtocolError";
     this.code = Number(code);
     this.status = Number(code);
+    // Integration-API 0.21.2: text code refining the status code.
+    if (typeof data?.code === "string" && data.code) this.errorCode = data.code;
     this.data = data;
   }
 }
@@ -94,14 +96,27 @@ export class IntegrationConnection extends EventEmitter {
   }
 
   async getAvailableEntities(filter = undefined) {
-    const response = await this.request("get_available_entities", filter ? { filter } : undefined, 30_000);
+    const response = await this.#requestEntities("get_available_entities", filter ? { filter } : undefined, 30_000);
     return normalizeList(response.msg_data, ["available_entities"]);
   }
 
   async getEntityStates(entityIds = undefined) {
     const data = entityIds?.length ? { entity_ids: entityIds } : undefined;
-    const response = await this.request("get_entity_states", data, 20_000);
+    const response = await this.#requestEntities("get_entity_states", data, 20_000);
     return normalizeList(response.msg_data, ["entity_states"]);
+  }
+
+  // A driver that doesn't know its entities yet answers with `503` and
+  // `ENTITIES_LOADING`: ask again for a short time.
+  async #requestEntities(name, data, timeoutMs) {
+    for (const delay of [500, 1000, 2000, 4000]) {
+      try { return await this.request(name, data, timeoutMs); }
+      catch (error) {
+        if (error?.errorCode !== "ENTITIES_LOADING") throw error;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    return this.request(name, data, timeoutMs);
   }
 
   async subscribe(entityIds) {
@@ -172,6 +187,8 @@ export class IntegrationConnection extends EventEmitter {
   }
 
   #isRecoverableSessionError(error) {
+    // The driver session is fine: only its device or entities are missing.
+    if (["DEVICE_UNREACHABLE", "DEVICE_UNAUTHORIZED", "ENTITIES_LOADING"].includes(error?.errorCode)) return false;
     const detail = String(error?.data?.message || error?.data?.error || error?.message || "");
     return /setup required|home\s*assistant.*not connected|not connected/i.test(detail);
   }

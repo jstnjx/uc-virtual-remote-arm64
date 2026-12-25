@@ -135,6 +135,7 @@ export function corePage(page) {
     profile_id: page.profile_id,
     name: page.name,
     image: page.image,
+    image_dim: page.image_dim,
     items: (page.items || page.elements || []).map((item, index) => clean({
       ...(item.group_id ? { group_id: item.group_id } : { entity_id: item.entity_id || item.id }),
       pos: Number(item.pos ?? index)

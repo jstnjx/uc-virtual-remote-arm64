@@ -27,6 +27,7 @@ export function virtualPowerModeStatus() {
 export function virtualRestPowerStatus() {
   return {
     mode: VIRTUAL_POWER_MODE,
+    battery: virtualBatteryStatus(),
     power_supply: true,
     standby_timeout_sec: 0,
     standby_inhibitors: false

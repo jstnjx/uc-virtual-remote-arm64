@@ -16,6 +16,10 @@ import translatedProperty, {
 } from "@/composables/translatedProperty";
 import { isTouchEnabled } from "@/composables/device";
 import { sliderFeaturesOf } from "@/composables/numberEntity";
+import {
+  supportsColorWheel,
+  toggleFeaturesOf,
+} from "@/composables/toggleWidget";
 
 import UCSearch from "@/components/ui/UCSearch.vue";
 
@@ -42,6 +46,7 @@ const props = defineProps({
     type: String,
     required: true,
     // `slider`: every entity type with a slider-capable feature.
+    // `toggle`, `color_wheel`: included entities supporting the widget.
     validator: (val: string) =>
       [
         EntityType.media_player,
@@ -49,6 +54,8 @@ const props = defineProps({
         EntityType.select,
         EntityType.number,
         "slider",
+        "toggle",
+        "color_wheel",
       ].includes(val as EntityType),
   },
 });
@@ -122,7 +129,7 @@ async function setWidgetEntities() {
     props.entityType == EntityType.sensor ||
     props.entityType == EntityType.select ||
     props.entityType == EntityType.number ||
-    props.entityType == "slider"
+    ["slider", "toggle", "color_wheel"].includes(props.entityType)
   ) {
     try {
       await integrationsStorage.getInstances();
@@ -144,6 +151,22 @@ async function setWidgetEntities() {
         res = (
           await integrationsStorage.getConfiguredSliderEntities(true)
         ).filter((e) => sliderFeaturesOf(e).length > 0);
+      } else {
+        // These widgets only work with the included entities of the activity.
+        const included = new Set(
+          (props.activity.options?.included_entities ?? []).map(
+            (e: IncludedEntity) => e.entity_id,
+          ),
+        );
+        res = (
+          await integrationsStorage.getConfiguredToggleEntities(true)
+        ).filter(
+          (e) =>
+            included.has(e.entity_id) &&
+            (props.entityType == "toggle"
+              ? toggleFeaturesOf(e).length > 0
+              : supportsColorWheel(e)),
+        );
       }
 
       if (res != null) {
@@ -179,8 +202,8 @@ async function open() {
         <div class="modal-secondary__header__content">
           <h2>{{ $t("entity.assign.title") }}</h2>
           <span v-if="entityType">{{
-            entityType === "slider"
-              ? $t("widget.type.slider.title")
+            ["slider", "toggle", "color_wheel"].includes(entityType)
+              ? $t(`widget.type.${entityType}.title`)
               : $t(`entity.entity_type.${entityType}`)
           }}</span>
         </div>

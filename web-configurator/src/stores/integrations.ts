@@ -48,6 +48,7 @@ import type { Headers } from "@/types/rest";
 import { appStateStore } from "@/stores/appState";
 
 import { SLIDER_ENTITY_TYPES } from "@/composables/numberEntity";
+import { TOGGLE_ENTITY_TYPES } from "@/composables/toggleWidget";
 
 const API = ApiConnection.integrations;
 
@@ -127,6 +128,8 @@ export const integrationsStore = defineStore("integrations", {
     configuredNumberEntities: createCachedList<ConfiguredEntity>(),
     /** Configured entities with slider-capable features (slider widget). */
     configuredSliderEntities: createCachedList<ConfiguredEntity>(),
+    /** Configured entities of the toggle widget types, includes the lights. */
+    configuredToggleEntities: createCachedList<ConfiguredEntity>(),
     /**
      * Fetch metadata for the flat list fields above (storeCache.ts, P1-3):
      * `loaded` separates a server-side empty list from "never fetched",
@@ -584,6 +587,7 @@ export const integrationsStore = defineStore("integrations", {
         this.$state.configuredSelectEntities.list,
         this.$state.configuredNumberEntities.list,
         this.$state.configuredSliderEntities.list,
+        this.$state.configuredToggleEntities.list,
       ];
     },
 
@@ -746,6 +750,18 @@ export const integrationsStore = defineStore("integrations", {
       return loadList(
         this.$state.configuredSliderEntities,
         () => API.getConfiguredEntitiesByTypes(SLIDER_ENTITY_TYPES.join(",")),
+        update,
+      );
+    },
+
+    /** Configured entities of the toggle-capable entity types. */
+    async getConfiguredToggleEntities(
+      update = false,
+    ): Promise<ConfiguredEntity[]> {
+      this.init();
+      return loadList(
+        this.$state.configuredToggleEntities,
+        () => API.getConfiguredEntitiesByTypes(TOGGLE_ENTITY_TYPES.join(",")),
         update,
       );
     },

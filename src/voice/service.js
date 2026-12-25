@@ -241,6 +241,8 @@ export class VoiceAssistantService {
     if (data.entity_id && ![session.entity_id, session.local_entity_id].includes(String(data.entity_id))) return;
 
     const type = String(data.type || data.event || "").toLowerCase();
+    // A voice command ends with exactly one `finished` or `error` event.
+    if (["FINISHED", "ERROR"].includes(session.state)) return;
     session.last_event = data;
     session.updated_at = new Date().toISOString();
     if (type === "ready") {

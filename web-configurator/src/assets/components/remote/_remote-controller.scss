@@ -2,6 +2,22 @@
 @use "../../vars/variables";
 
 .remote-controller {
+  &__dim-background {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+
+    input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    output {
+      min-width: 3rem;
+      text-align: right;
+    }
+  }
+
   position: relative;
   transform-origin: top center;
   transition: all 0.6s;
