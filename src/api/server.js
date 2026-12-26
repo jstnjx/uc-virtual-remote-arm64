@@ -1339,7 +1339,7 @@ export class PlatformHttpServer {
       const input = await body(request);
       const driver = integrations().find((item) => (item.driver_id || item.id) === params.id);
       if (!driver) return json(response, 404, { error: "Not found" });
-      const value = db.saveIntegration({ ...driver, ...input, id: input.integration_id, driver_id: params.id, setup_data: input.setup_data, configured: true });
+      const value = db.saveIntegration({ ...driver, ...input, name: displayName(input.name, driver.name || params.id), id: input.integration_id, driver_id: params.id, setup_data: input.setup_data, configured: true });
       return json(response, 201, integrationInstance(value));
     }
     if (params && method === "DELETE") {
@@ -1661,8 +1661,8 @@ export class PlatformHttpServer {
           ...(input.image ? { image: input.image } : {}),
           ...(Object.hasOwn(input, "background") ? { background: input.background } : {})
         }));
-        const value = db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
-        return json(response, 201, coreEntity(value));
+        db.saveActivity({ id: params.id, options: { ...activity.options, user_interface: { ...(activity.options?.user_interface || {}), pages } } });
+        return json(response, 201, { page_id: pageId });
       }
       if (method === "PATCH") {
         const order = (await body(request)).page_order || [];

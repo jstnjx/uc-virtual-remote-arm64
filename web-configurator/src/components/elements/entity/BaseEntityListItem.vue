@@ -131,6 +131,12 @@ function goto() {
       params: { remote_id: entId },
       ...(category && { query: { category: category } }),
     });
+  } else if (entType == "webview") {
+    router.push({
+      name: "webview",
+      params: { entity_id: entId },
+      ...(category && { query: { category: category } }),
+    });
   } else {
     router.push({
       name: "entity",

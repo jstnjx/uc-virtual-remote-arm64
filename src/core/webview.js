@@ -72,7 +72,7 @@ export function mergeWebviewOptions(previous={}, patch={}, editable=true, driver
         if (!plain(patch.user)) fail("Invalid user overrides");
         const user = {...next.user};
         for (const [k,v] of Object.entries(patch.user)) {
-          if (!["zoom","reload_interval","show_navigation","buttons"].includes(k)) fail("Invalid user override");
+          if (!["zoom","reload_interval","show_navigation","device_api","buttons"].includes(k)) fail("Invalid user override");
           if (v===null) delete user[k];
           else user[k]=k==="buttons"?mergeButtons(user.buttons,v,"options.user.buttons"):v;
         }
@@ -131,7 +131,8 @@ export function mergeWebviewOptions(previous={}, patch={}, editable=true, driver
     next.cookies=patch.cookies.map(c=>{
       if (!plain(c)||typeof c.name!=="string"||!tokenPattern.test(c.name)||c.name.length>256) fail("Invalid cookie name");
       const domain=String(c.domain||"").replace(/^\./,"").toLowerCase();
-      if (domain && domain!==url.hostname.toLowerCase()) fail("Cookie domain must match the web view host");
+      const host=url.hostname.toLowerCase();
+      if (domain && domain!==host && !(domain.includes(".")&&host.endsWith(`.${domain}`)&&!/^[\d.]+$/.test(host))) fail("Cookie domain must be the host of the web view or a parent domain of it");
       if (c.path!==undefined&&(typeof c.path!=="string"||!/^\/[ -:<-~]*$/.test(c.path))) fail("Invalid cookie path");
       const value=own(c,"value")?c.value:stored.get(identity(c))?.value;
       if (typeof value!=="string"||!value||value.length>4096||!/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/.test(value)) fail("Invalid cookie value");

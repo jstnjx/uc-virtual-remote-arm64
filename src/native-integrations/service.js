@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { displayName } from "../shared/util.js";
 import { logger } from "../shared/logger.js";
+import { coreEndpointEnvironment } from "../shared/integration-environment.js";
 import { runProcess } from "../shared/process.js";
 import { redactIntegrationLogLine } from "../shared/log-redaction.js";
 
@@ -618,6 +619,7 @@ export class NativeIntegrationService {
     const launch = driverLaunchCommand(record);
     const processEnv = {
       ...nativeEnvironment(record, this.host, configDir, dataDir),
+      ...coreEndpointEnvironment(this.platform),
       ...pyInstallerOnedirEnvironment(record)
     };
     if (launch.emulated) {

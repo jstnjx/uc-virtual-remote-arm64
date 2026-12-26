@@ -125,6 +125,7 @@
       "voice_control": "Sprachsteuerung",
       "power_saving": "Energiesparen",
       "wifi_bluetooth": "WiFi & Bluetooth",
+      "web_view": "Webansicht",
       "localization": "Sprache & Region",
       "admin_password": "Admin-Passwort",
       "application_credentials": "OAuth-Anmeldedaten",
@@ -941,6 +942,189 @@
       "add_first_btn_below": "Füge deinen ersten Befehl hinzu, indem du auf die Schaltfläche unten klickst.",
       "add_commands": "Befehle hinzufügen",
       "color": "Farbe"
+    },
+    "web_view": {
+      "title": "Webansichten",
+      "add": "Webansicht hinzufügen",
+      "add_description": "Die Seite wird auf der Fernbedienung im Vollbild angezeigt. Zoom, Tasten und Anmeldung legst du im nächsten Schritt fest.",
+      "empty": "Noch keine Webansichten. Füge eine Webseite hinzu, um sie auf der Fernbedienung anzuzeigen.",
+      "show": "Anzeigen:",
+      "sort": "Sortieren: Name",
+      "kind": {
+        "USER": "Eigene",
+        "EXTERNAL": "Integrationen"
+      },
+      "clone": "Duplizieren",
+      "clone_name": "{{name}} (Kopie)",
+      "reset_icon": "Standardsymbol verwenden",
+      "delete": {
+        "title": "Webansicht löschen",
+        "question": "Möchtest du diese Webansicht wirklich löschen? Sie wird auch von Seiten und aus Aktivitäten entfernt."
+      },
+      "integration_note": "Diese Webansicht gehört zu einer Integration, die Adresse und Anmeldung festlegt. Deine Änderungen an den Optionen gelten nur für diese Fernbedienung.",
+      "url": {
+        "open": "Seite im Browser öffnen",
+        "invalid": "Gib eine http://- oder https://-Adresse ohne Benutzername und Passwort ein.",
+        "not_encrypted": "Eine http://-Adresse ist nicht verschlüsselt: Die Seite und alle Zugangsdaten werden im Klartext übertragen.",
+        "change": {
+          "title": "Adresse ändern",
+          "question": "Die neue Adresse gehört zu einer anderen Website. Anmeldung, Cookies und Zertifikatsausnahme dieser Webansicht werden entfernt."
+        }
+      },
+      "auth": {
+        "title": "Anmeldung",
+        "description": "Wird nur an den Host der URL gesendet, nie an andere Websites.",
+        "method": "Methode",
+        "type": {
+          "none": "Keine Anmeldung",
+          "basic": "Benutzername und Passwort",
+          "bearer": "Bearer-Token",
+          "header": "HTTP-Header"
+        },
+        "username": "Benutzername",
+        "password": "Passwort",
+        "token": "Token",
+        "header_name": "Header-Name",
+        "header_value": "Header-Wert",
+        "stored": "Ein Geheimnis ist gespeichert. Gib ein neues ein, um es zu ersetzen."
+      },
+      "display": {
+        "title": "Anzeige",
+        "zoom": {
+          "label": "Zoom",
+          "description": "Seitenzoom in Prozent, 25 bis 400. Standard: 100."
+        },
+        "background_color": {
+          "label": "Hintergrundfarbe",
+          "description": "Während die Seite lädt und hinter transparenten Seiten. Standard: Weiß."
+        },
+        "user_agent": {
+          "label": "User-Agent",
+          "description": "Wie sich die Webansicht gegenüber der Seite ausgibt, z. B. für deren Mobil- oder Desktop-Layout.",
+          "default": "Standard (Fernbedienung)",
+          "mobile": "Mobiler Browser",
+          "desktop": "Desktop-Browser",
+          "custom": "Benutzerdefiniert"
+        }
+      },
+      "navigation": {
+        "title": "Navigation und Neuladen",
+        "show_navigation": {
+          "label": "Navigationsleiste anzeigen",
+          "description": "Zurück, Vor, Neu laden und Schließen in der Vollbild-Webansicht."
+        },
+        "reload_interval": {
+          "label": "Neuladeintervall",
+          "description": "Wie oft die Seite neu lädt, während sie angezeigt wird, in Sekunden: 10 bis 86400 oder nie.",
+          "never": "Nie"
+        }
+      },
+      "page_api": {
+        "title": "Seiten-API",
+        "description": "Seiten in dieser Webansicht können Display-, Akku- und Energiestatus der Fernbedienung lesen und erhalten ihre Standby-Ereignisse. Der Status wird mit jeder Seite geteilt, die die Webansicht öffnet, auch mit Seiten anderer Websites.",
+        "device_api": "Gerätestatus-API für Seiten"
+      },
+      "certificate": {
+        "title": "Zertifikat",
+        "description": "Ausnahme für eine Seite mit selbstsigniertem oder anderweitig ungültigem Zertifikat. Sie gilt nur für den Host der URL.",
+        "global": "Die Fernbedienung akzeptiert derzeit ungültige Zertifikate auf allen Webseiten, siehe Einstellungen, Webansicht.",
+        "fingerprint": "SHA-256-Fingerabdruck",
+        "fingerprint_invalid": "Ein Fingerabdruck hat 64 Hexadezimalziffern, optional durch Doppelpunkte getrennt.",
+        "allow_invalid": {
+          "label": "Ungültiges Zertifikat erlauben",
+          "description": "Jedes Zertifikat dieses Hosts akzeptieren. Ohne Wirkung, wenn ein Fingerabdruck gesetzt ist, was die sicherere Wahl ist."
+        }
+      },
+      "cookies": {
+        "title": "Cookies",
+        "description": "Werden jedes Mal vor dem Öffnen der Seite gesetzt. Werte werden nicht wieder angezeigt.",
+        "value": "Wert",
+        "domain": "Domain (optional)",
+        "path": "Pfad (optional)",
+        "add": "Cookie hinzufügen",
+        "page_host": "Host der URL"
+      },
+      "settings": {
+        "color_scheme": {
+          "label": "Farbschema",
+          "description": "Für Seiten mit dunklem Design",
+          "dark": "Dunkel",
+          "light": "Hell"
+        },
+        "website_data": {
+          "label": "Websitedaten beim Schließen",
+          "description": "Was beim Schließen einer Webseite gelöscht wird. Alle Webseiten teilen sich Cookies, Cache und gespeicherte Daten.",
+          "keep": "Behalten",
+          "clear_cache_on_close": "Cache löschen",
+          "clear_all_on_close": "Alles löschen"
+        },
+        "allow_invalid_certificates": {
+          "label": "Ungültige Zertifikate erlauben",
+          "description": "Selbstsignierte, abgelaufene und andere ungültige Zertifikate auf allen Webseiten akzeptieren. Die Verbindungen sind dann nicht vor Angreifern geschützt."
+        }
+      },
+      "buttons": {
+        "title": "Tasten",
+        "description_global": "Was die Tasten der Fernbedienung in einer Vollbild-Webseite tun, für alle Webansichten. Eine Webansicht kann einzelne Tasten ändern. Die Ein/Aus- und die Sprachtaste behalten immer ihre Funktion.",
+        "description_entity": "Was die Tasten der Fernbedienung in dieser Webansicht tun. Nicht geänderte Tasten folgen den Einstellungen. Die Ein/Aus- und die Sprachtaste behalten immer ihre Funktion.",
+        "home_note": "Langes Drücken von Home schließt immer die Webansicht und zeigt den Startbildschirm.",
+        "preset": {
+          "web_view_functions": "Webansicht-Funktionen",
+          "page_keys": "Tasten für die Seite"
+        },
+        "action": {
+          "inherit": "Standard",
+          "function": "Webansicht-Funktion",
+          "key": "Taste für die Seite",
+          "pass": "Normale Funktion"
+        },
+        "name": {
+          "BACK": "Zurück",
+          "HOME": "Home",
+          "DPAD_UP": "Hoch",
+          "DPAD_DOWN": "Runter",
+          "DPAD_LEFT": "Links",
+          "DPAD_RIGHT": "Rechts",
+          "DPAD_MIDDLE": "OK",
+          "VOLUME_UP": "Lauter",
+          "VOLUME_DOWN": "Leiser",
+          "CHANNEL_UP": "Kanal hoch",
+          "CHANNEL_DOWN": "Kanal runter",
+          "MUTE": "Stumm",
+          "PREV": "Vorheriger",
+          "PLAY": "Wiedergabe",
+          "NEXT": "Nächster",
+          "STOP": "Stopp",
+          "RECORD": "Aufnahme",
+          "MENU": "Menü",
+          "RED": "Rot",
+          "GREEN": "Grün",
+          "YELLOW": "Gelb",
+          "BLUE": "Blau"
+        },
+        "function": {
+          "none": "Nichts tun",
+          "back": "Zurück",
+          "forward": "Vor",
+          "back_or_close": "Zurück oder schließen",
+          "close": "Schließen",
+          "home": "Zum Startbildschirm",
+          "reload": "Neu laden",
+          "stop": "Laden abbrechen",
+          "zoom_in": "Vergrößern",
+          "zoom_out": "Verkleinern",
+          "zoom_reset": "Zoom zurücksetzen",
+          "scroll_up": "Hochscrollen",
+          "scroll_down": "Runterscrollen",
+          "page_up": "Eine Bildschirmseite hoch",
+          "page_down": "Eine Bildschirmseite runter",
+          "top": "Seitenanfang",
+          "bottom": "Seitenende",
+          "focus_next": "Nächstes Element",
+          "focus_previous": "Vorheriges Element",
+          "toggle_navigation": "Navigation ein-/ausblenden"
+        }
+      }
     },
     "button_mapping": {
       "press": {

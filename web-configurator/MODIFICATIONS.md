@@ -49,6 +49,9 @@ Implemented by UC Virtual Remote from the public Core-API documentation (number 
 - Removed the malformed icon from the **Update integration** action while retaining the text action.
 - Restored the **Docks** category in the Integrations section, including Dock search, listing, setup, and editing routes.
 - Added **Settings → Sync Mode** for managed UC Remote Sync Primary configuration, synchronization policy, Satellite status, Core credentials, WoWLAN requirements, physical Dock tokens, and Remote/API-only hardware settings.
+- Added adding physical remotes by address and PIN, Satellite actions, device settings, and Remote Sync updates to Sync Mode, replacing the injected pairing panel.
+- Kept the **Update integration** action working for updates that take longer than one request.
+- Added web views as in the current official Web Configurator, implemented from its public appearance and the Core-API documentation without using its code: a **Web views** tab under Entities with search, filter and sorting, a detail page with **Settings** and **Button mapping**, and **Settings → Web view** for the global options. They replace the former Web Views dialog and its JSON fields.
 - Bridged Sync Mode onto the existing Core network-configuration contract without modifying unrelated configurator requests.
 - Limited the mobile navigation component to the mobile breakpoint.
 - Preserved the standard page title and back-button behavior on entity, remote, activity, and macro detail routes.

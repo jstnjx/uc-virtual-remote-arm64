@@ -789,7 +789,7 @@
     const o=entity?.options||{};
     let url;try{url=new URL(o.url);}catch{return null;}
     if(!["http:","https:"].includes(url.protocol)||url.username||url.password)return null;
-    if((o.auth?.type&&o.auth.type!=="none")||o.cookies?.length||o.tls?.certificate_sha256||o.tls?.allow_invalid_certificate||o.device_api||!["default",undefined].includes(o.user_agent))return null;
+    if((o.auth?.type&&o.auth.type!=="none")||o.cookies?.length||o.tls?.certificate_sha256||o.tls?.allow_invalid_certificate||(o.user?.device_api??o.device_api)||!["default",undefined].includes(o.user_agent))return null;
     return url.href;
   }
   function frameMarkup(entity, zoom, interactive=true) {

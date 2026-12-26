@@ -294,7 +294,7 @@ export class DemoModeService {
         id: DEMO_PROFILE_PAGE_ENTERTAINMENT_ID,
         profile_id: DEMO_PROFILE_ID,
         name: "Entertainment",
-        pos: 0,
+        pos: 1,
         columns: 4,
         rows: 7,
         items: [
@@ -306,7 +306,7 @@ export class DemoModeService {
         id: DEMO_PROFILE_PAGE_HOME_ID,
         profile_id: DEMO_PROFILE_ID,
         name: "Home Controls",
-        pos: 1,
+        pos: 2,
         columns: 4,
         rows: 7,
         items: [
@@ -349,7 +349,7 @@ export class DemoModeService {
         description: "Default virtual remote profile"
       });
       if (!db.listPages(fallback.id).length) {
-        db.savePage({ id: "home", profile_id: fallback.id, name: "Home", pos: 0, items: [] });
+        db.savePage({ id: "home", profile_id: fallback.id, name: "Home", pos: 1, items: [] });
       }
     }
 

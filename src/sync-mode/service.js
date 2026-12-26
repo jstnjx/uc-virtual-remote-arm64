@@ -7,6 +7,7 @@ import { logger } from "../shared/logger.js";
 const log = logger("sync-mode");
 const SETTING_KEY = "sync_mode";
 const SECRET_KEY = "sync_mode_secrets";
+const APPLIED_KEY = "sync_mode_applied";
 const ENTRY_ID = "uc-remote-sync";
 const DRIVER_ID = "remote_sync";
 const IMAGE = "ghcr.io/jstnjx/uc-remote-sync";
@@ -21,6 +22,33 @@ const DEFAULT_SECTIONS = [
   "profiles",
   "docks"
 ];
+// Off until enabled, like in Remote Sync itself.
+const SUPPORTED_SECTIONS = [...DEFAULT_SECTIONS, "settings"];
+const SETTINGS_CATEGORIES = [
+  "button",
+  "display",
+  "haptic",
+  "sound",
+  "power_saving",
+  "localization",
+  "voice",
+  "software_update"
+];
+const DEFAULT_SETTINGS_CATEGORIES = SETTINGS_CATEGORIES.slice(0, 5);
+const SATELLITE_ACTIONS = new Set([
+  "sync",
+  "preview",
+  "enable",
+  "disable",
+  "rediscover",
+  "rotate",
+  "unpair",
+  "remove",
+  "update"
+]);
+// Synchronizing wakes sleeping Remotes and transfers every resource; updating
+// installs Remote Sync on the Satellite.
+const OPERATION_TIMEOUT_MS = 10 * 60_000;
 
 function object(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -62,6 +90,12 @@ function atomicJson(filename, value) {
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   const temporary = `${filename}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  // Without Docker, Remote Sync runs as an unprivileged user and has to read
+  // and update this file. Its directory belongs to that user.
+  try {
+    const { uid, gid } = fs.statSync(path.dirname(filename));
+    fs.chownSync(temporary, uid, gid);
+  } catch {}
   fs.renameSync(temporary, filename);
 }
 
@@ -71,6 +105,42 @@ function safeJson(filename, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+function same(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// The settings of remote-sync.json that Sync Mode manages as well. They can
+// also be changed in the Remote Sync dashboard.
+function sharedSettings(config) {
+  const sync = object(config.sync);
+  const overrides = object(config.network_overrides);
+  const docks = object(config.physical_docks);
+  return {
+    primary: {
+      node_name: String(config.node_name || ""),
+      agent_public_url: String(config.agent_public_url || ""),
+      network_mac: String(overrides.mac || "").toUpperCase(),
+      network_broadcasts: list(overrides.broadcasts),
+      physical_dock_default_token: String(docks.default_token || ""),
+      physical_dock_tokens: tokenMap(docks.tokens)
+    },
+    sync: Object.fromEntries(
+      [
+        "sections",
+        "settings_categories",
+        "interval_seconds",
+        "auto_sync",
+        "prune",
+        "use_standby_inhibitor",
+        "verify_existing_resource_hashes",
+        "auto_update_satellites"
+      ]
+        .filter((key) => sync[key] !== undefined)
+        .map((key) => [key, sync[key]])
+    )
+  };
 }
 
 function publicValue(value) {
@@ -99,6 +169,7 @@ export class SyncModeService {
     this.platform = platform;
     this.applying = false;
     this.lastError = null;
+    this.runtimeUpdate = null;
   }
 
   defaults() {
@@ -121,11 +192,13 @@ export class SyncModeService {
       },
       sync: {
         sections: [...DEFAULT_SECTIONS],
+        settings_categories: [...DEFAULT_SETTINGS_CATEGORIES],
         interval_seconds: 3600,
         auto_sync: true,
         prune: false,
         use_standby_inhibitor: true,
-        verify_existing_resource_hashes: false
+        verify_existing_resource_hashes: false,
+        auto_update_satellites: true
       },
       hardware: {
         enforce_wifi_enabled: true,
@@ -207,6 +280,8 @@ export class SyncModeService {
   }
 
   async status(refresh = false) {
+    if (!this.applying) this.adoptDashboardChanges();
+    this.#checkRuntimeUpdate();
     const settings = this.settings();
     const secrets = object(this.platform.db.getSetting(SECRET_KEY, {}));
     const integration = this.#integrationRecord();
@@ -226,7 +301,10 @@ export class SyncModeService {
       && !settings.primary.physical_dock_default_token
       && !Object.keys(settings.primary.physical_dock_tokens).length
     ) {
-      warnings.push("Dock synchronization is enabled but no physical Dock API token is configured.");
+      warnings.push("Docks are not synchronized until a physical Dock API token is configured in the advanced settings.");
+    }
+    if (settings.enabled && ["child", "unassigned"].includes(safeJson(this.configPath(), {})?.role)) {
+      warnings.push("The Primary role of Remote Sync was reset in its dashboard. Save the changes here to restore it.");
     }
     if (!secrets.api_key) {
       warnings.push("The dedicated Remote Sync Core API key has not been provisioned yet.");
@@ -259,6 +337,7 @@ export class SyncModeService {
           }
         : null,
       managed,
+      runtime_update: this.runtimeUpdate,
       job,
       agent,
       warnings,
@@ -273,13 +352,11 @@ export class SyncModeService {
     this.applying = true;
     this.lastError = null;
     try {
+      this.adoptDashboardChanges();
       const settings = this.update({ ...patch, enabled: true });
       await this.#applyPrerequisites(settings);
-      const existing = safeJson(this.configPath(), {});
-      const secrets = this.#ensureCredentials(Boolean(options.rotate_credentials), existing);
-      atomicJson(this.configPath(), await this.#remoteSyncConfig(settings, secrets, existing));
 
-      await this.platform.externalIntegrations.addGhcrIntegration({
+      const entry = {
         id: ENTRY_ID,
         driver_id: DRIVER_ID,
         name: "Remote Sync",
@@ -299,17 +376,24 @@ export class SyncModeService {
             ? { REMOTE_SYNC_PRIMARY_BROADCASTS: settings.primary.network_broadcasts.join(",") }
             : {})
         }
+      };
+      await this.platform.externalIntegrations.addGhcrIntegration(entry);
+
+      // Only a different image, version or environment needs a new runtime.
+      const runtime = { image: entry.image, version: entry.version, environment: entry.environment };
+      const managed = this.platform.externalIntegrations.managedRecord(DRIVER_ID);
+      const reinstall = !managed || (!options.startup && !same(this.#applied().runtime, runtime));
+      const configured = await this.#writeConfig(settings, {
+        rotate: Boolean(options.rotate_credentials),
+        restart: !reinstall
+      });
+      this.platform.db.setSetting(APPLIED_KEY, {
+        shared: configured,
+        runtime: reinstall ? runtime : this.#applied().runtime || null
       });
 
-      const managed = this.platform.externalIntegrations.managedRecord(DRIVER_ID);
       let job = null;
-      if (options.startup && managed) {
-        await this.platform.externalIntegrations.setRunning(DRIVER_ID, true);
-        const integration = this.#integrationRecord();
-        if (integration) {
-          await this.platform.integrations.connect(integration.id).catch(() => {});
-        }
-      } else {
+      if (reinstall) {
         job = await this.platform.externalIntegrations.startSetup(DRIVER_ID, {
           input_values: {
             ucvr_install_source: "auto",
@@ -332,6 +416,113 @@ export class SyncModeService {
     }
   }
 
+  // Settings changed in the Remote Sync dashboard since Sync Mode wrote its
+  // configuration last. Without this, the next start would revert them.
+  adoptDashboardChanges() {
+    const config = safeJson(this.configPath());
+    if (config?.role !== "master") return false;
+    const applied = this.#applied();
+    const current = sharedSettings(config);
+    const settings = this.settings();
+    const patch = { primary: {}, sync: {} };
+    if (applied.shared) {
+      for (const group of ["primary", "sync"]) {
+        for (const [key, value] of Object.entries(current[group])) {
+          if (!same(value, applied.shared[group]?.[key])) patch[group][key] = value;
+        }
+      }
+      if (
+        patch.sync.sections
+        && settings.sync.sections.includes("docks")
+        && !applied.shared.sync.sections.includes("docks")
+      ) {
+        patch.sync.sections = [...patch.sync.sections, "docks"];
+      }
+    } else {
+      // Written by an earlier version: only Dock tokens could differ.
+      for (const key of ["physical_dock_default_token", "physical_dock_tokens"]) {
+        if (!Object.keys(settings.primary[key]).length && Object.keys(current.primary[key]).length) {
+          patch.primary[key] = current.primary[key];
+        }
+      }
+    }
+    if (!Object.keys(patch.primary).length && !Object.keys(patch.sync).length) return false;
+    this.update(patch);
+    if (applied.shared) this.platform.db.setSetting(APPLIED_KEY, { ...applied, shared: current });
+    log.info(`Adopted settings from the Remote Sync dashboard: ${[...Object.keys(patch.primary), ...Object.keys(patch.sync)].join(", ")}`);
+    return true;
+  }
+
+  #applied() {
+    return object(this.platform.db.getSetting(APPLIED_KEY, {}));
+  }
+
+  async #stopRuntime() {
+    const integration = this.#integrationRecord();
+    if (integration) await this.platform.integrations.disconnect(integration.id).catch(() => {});
+    await this.platform.externalIntegrations.setRunning(DRIVER_ID, false).catch(() => {});
+  }
+
+  async #startRuntime(settings) {
+    await this.platform.externalIntegrations.setRunning(DRIVER_ID, true);
+    await this.waitForAgent(settings);
+    const integration = this.#integrationRecord();
+    if (integration) await this.platform.integrations.connect(integration.id).catch(() => {});
+  }
+
+  // Remote Sync reads its configuration at startup and writes it back when a
+  // Satellite reports something new, so it must not run while it is replaced.
+  async #writeConfig(settings, { rotate = false, restart = true } = {}) {
+    const existing = safeJson(this.configPath(), {});
+    const secrets = this.#ensureCredentials(rotate, existing);
+    const installed = Boolean(this.platform.externalIntegrations.managedRecord(DRIVER_ID));
+    let next = await this.#remoteSyncConfig(settings, secrets, existing);
+    if (!same(next, existing)) {
+      if (installed) await this.#stopRuntime();
+      next = await this.#remoteSyncConfig(settings, secrets, safeJson(this.configPath(), {}));
+      atomicJson(this.configPath(), next);
+    }
+    if (installed && restart) await this.#startRuntime(settings);
+    return sharedSettings(next);
+  }
+
+  async waitForAgent(settings = this.settings(), timeoutMs = 20_000) {
+    const deadline = Date.now() + timeoutMs;
+    // The agent restarts shortly after a configuration change was answered.
+    await delay(750);
+    while (Date.now() < deadline) {
+      const health = await this.#agentRequest(settings, {}, "/healthz", {}, false).catch(() => null);
+      if (health) return true;
+      await delay(500);
+    }
+    return false;
+  }
+
+  // Never blocks a status request: the check may query the registry.
+  #checkRuntimeUpdate() {
+    const service = this.platform.externalIntegrations;
+    if (!service?.managedRecord?.(DRIVER_ID)) {
+      this.runtimeUpdate = null;
+      return;
+    }
+    service.updateInfo(DRIVER_ID).then((info) => {
+      this.runtimeUpdate = info
+        ? {
+            available: Boolean(info.update_available),
+            available_version: info.available_version || null,
+            error: info.check_error || null
+          }
+        : null;
+    }).catch(() => {});
+  }
+
+  async updateRuntime() {
+    const result = await this.platform.externalIntegrations.update(DRIVER_ID);
+    if (!result) throw Object.assign(new Error("Remote Sync is not installed"), { status: 409 });
+    await this.waitForAgent();
+    return result;
+  }
+
   async disable() {
     const settings = this.update({ enabled: false });
     const integration = this.#integrationRecord();
@@ -348,51 +539,44 @@ export class SyncModeService {
 
   async rotateCredentials() {
     const settings = this.settings();
-    const existing = safeJson(this.configPath(), {});
-    const secrets = this.#ensureCredentials(true, existing);
-    atomicJson(this.configPath(), await this.#remoteSyncConfig(settings, secrets, existing));
-
-    if (this.platform.externalIntegrations.managedRecord(DRIVER_ID)) {
-      const integration = this.#integrationRecord();
-      if (integration) await this.platform.integrations.disconnect(integration.id).catch(() => {});
-      await this.platform.externalIntegrations.setRunning(DRIVER_ID, false).catch(() => {});
-      await this.platform.externalIntegrations.setRunning(DRIVER_ID, true);
-      await delay(750);
-      if (integration) await this.platform.integrations.connect(integration.id).catch(() => {});
-    }
+    const shared = await this.#writeConfig(settings, { rotate: true, restart: settings.enabled });
+    this.platform.db.setSetting(APPLIED_KEY, { ...this.#applied(), shared });
     return this.status(true);
   }
 
   async sync(dryRun = false) {
     const settings = this.settings();
     const secrets = object(this.platform.db.getSetting(SECRET_KEY, {}));
-    return this.#agentRequest(settings, secrets, "/v1/sync", {
+    return this.#operation(await this.#agentRequest(settings, secrets, "/v1/sync", {
       method: "POST",
-      body: JSON.stringify({ force: true, dry_run: Boolean(dryRun) })
-    });
+      body: JSON.stringify({ force: true, dry_run: Boolean(dryRun) }),
+      timeoutMs: OPERATION_TIMEOUT_MS
+    }));
   }
 
   async satelliteAction(peerId, action) {
-    const allowed = new Set([
-      "sync",
-      "preview",
-      "enable",
-      "disable",
-      "rediscover",
-      "rotate",
-      "unpair",
-      "remove"
-    ]);
-    if (!allowed.has(action)) {
+    if (!SATELLITE_ACTIONS.has(action)) {
       throw Object.assign(new Error(`Unsupported Satellite action ${action}`), { status: 400 });
     }
     const settings = this.settings();
     const secrets = object(this.platform.db.getSetting(SECRET_KEY, {}));
-    return this.#agentRequest(
+    return this.#operation(await this.#agentRequest(
       settings,
       secrets,
       `/v1/satellites/${encodeURIComponent(peerId)}/actions/${encodeURIComponent(action)}`,
-      { method: "POST" }
+      { method: "POST", timeoutMs: OPERATION_TIMEOUT_MS }
+    ));
+  }
+
+  // Remote Sync answers a failed operation with 200 and `success: false`.
+  #operation(result) {
+    if (result?.success !== false) return result;
+    const peers = Object.values(object(result.peers))
+      .map((peer) => (peer?.success === false ? peer.error || peer.report?.error || peer.report?.errors?.[0] : null))
+      .filter(Boolean);
+    throw Object.assign(
+      new Error(result.error || result.report?.error || result.report?.errors?.[0] || peers.join("; ") || "The Remote Sync operation failed"),
+      { status: 502 }
     );
   }
 
@@ -461,7 +645,10 @@ export class SyncModeService {
     const primary = object(value.primary);
     const sync = object(value.sync);
     const hardware = object(value.hardware);
-    const sections = list(sync.sections).filter((item) => DEFAULT_SECTIONS.includes(item));
+    const sections = list(sync.sections).filter((item) => SUPPORTED_SECTIONS.includes(item));
+    const categories = Array.isArray(sync.settings_categories)
+      ? SETTINGS_CATEGORIES.filter((item) => sync.settings_categories.includes(item))
+      : [...DEFAULT_SETTINGS_CATEGORIES];
 
     return {
       enabled: bool(value.enabled, defaults.enabled),
@@ -491,6 +678,7 @@ export class SyncModeService {
       },
       sync: {
         sections: sections.length ? sections : [...DEFAULT_SECTIONS],
+        settings_categories: categories,
         interval_seconds: integer(
           sync.interval_seconds,
           300,
@@ -506,6 +694,10 @@ export class SyncModeService {
         verify_existing_resource_hashes: bool(
           sync.verify_existing_resource_hashes,
           defaults.sync.verify_existing_resource_hashes
+        ),
+        auto_update_satellites: bool(
+          sync.auto_update_satellites,
+          defaults.sync.auto_update_satellites
         )
       },
       hardware: {
@@ -616,16 +808,19 @@ export class SyncModeService {
       settings.primary.network_mac
       || hardware?.current?.wifi?.mac
       || hardware?.current?.wifi?.address_mac
+      || existing.remote?.mac
       || null;
 
-    const existingPhysical = object(existing.physical_docks);
-    const configuredTokens = settings.primary.physical_dock_tokens;
-    const physicalTokens = Object.keys(configuredTokens).length
-      ? configuredTokens
-      : object(existingPhysical.tokens);
+    const dockToken =
+      settings.primary.physical_dock_default_token
+      || Object.keys(settings.primary.physical_dock_tokens).length;
+    const sections = settings.sync.sections.filter((section) => dockToken || section !== "docks");
 
+    // Start from the file: newer Remote Sync versions store more than what is
+    // managed here, such as Satellite management keys.
     return {
-      schema_version: 6,
+      ...existing,
+      schema_version: Math.max(6, Number(existing.schema_version) || 0),
       role: "master",
       node_id: `ucvr-${String(this.platform.id || "primary")
         .toLowerCase()
@@ -644,6 +839,7 @@ export class SyncModeService {
         master_broadcasts: []
       },
       remote: {
+        ...object(existing.remote),
         host: "127.0.0.1",
         api_key: secrets.api_key,
         scheme: "http",
@@ -663,36 +859,38 @@ export class SyncModeService {
       agent_public_url: settings.primary.agent_public_url || null,
       virtual_dock_port: settings.primary.virtual_dock_port,
       physical_docks: {
-        default_token:
-          settings.primary.physical_dock_default_token
-          || existingPhysical.default_token
-          || "",
-        tokens: physicalTokens
+        default_token: settings.primary.physical_dock_default_token,
+        tokens: settings.primary.physical_dock_tokens
       },
       peers: Array.isArray(existing.peers) ? existing.peers : [],
-      sync: { ...settings.sync }
+      sync: {
+        ...object(existing.sync),
+        ...settings.sync,
+        // Remote Sync cannot mirror Docks without a token.
+        sections: sections.length ? sections : DEFAULT_SECTIONS.filter((section) => section !== "docks")
+      }
     };
   }
 
   async #agentSnapshot(settings, secrets) {
-    const [health, status, satellites] = await Promise.all([
+    const [health, status] = await Promise.all([
       this.#agentRequest(settings, secrets, "/healthz", {}, false).catch(() => null),
-      this.#agentRequest(settings, secrets, "/v1/status").catch(() => null),
-      this.#agentRequest(settings, secrets, "/v1/satellites").catch(() => [])
+      this.#agentRequest(settings, secrets, "/v1/status").catch(() => null)
     ]);
+    const { satellites, ...rest } = object(status);
     return {
       health,
-      status,
-      satellites: Array.isArray(satellites) ? satellites : satellites?.satellites || []
+      status: status ? rest : null,
+      satellites: Array.isArray(satellites) ? satellites : []
     };
   }
 
-  async #agentRequest(settings, secrets, endpoint, options = {}, authenticated = true) {
+  async #agentRequest(settings, secrets, endpoint, { timeoutMs = 5000, ...options } = {}, authenticated = true) {
     if (authenticated && !secrets.agent_token) {
       throw Object.assign(new Error("Remote Sync agent token is unavailable"), { status: 409 });
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(
         `http://127.0.0.1:${settings.primary.agent_port}${endpoint}`,
@@ -731,4 +929,4 @@ export class SyncModeService {
   }
 }
 
-export { DEFAULT_SECTIONS as SYNC_MODE_SECTIONS };
+export { SUPPORTED_SECTIONS as SYNC_MODE_SECTIONS };

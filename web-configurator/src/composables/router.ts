@@ -72,6 +72,13 @@ const router = createRouter({
       meta: { parentPath: "/entities" },
     },
     {
+      path: "/web-view/:entity_id",
+      name: "webview",
+      component: () => import("../views/entities/EditWebviewView.vue"),
+      props: true,
+      meta: { parentPath: "/entities" },
+    },
+    {
       path: "/activities-macros",
       name: "activities-macros",
       component: () =>
@@ -147,6 +154,12 @@ const router = createRouter({
           path: "wifi-bluetooth",
           name: "wifi-bluetooth",
           component: () => import("../components/settings/WifiBluetooth.vue"),
+          meta: { parentPath: "/settings" },
+        },
+        {
+          path: "web-view",
+          name: "web-view",
+          component: () => import("../components/settings/SettingsWebview.vue"),
           meta: { parentPath: "/settings" },
         },
         {

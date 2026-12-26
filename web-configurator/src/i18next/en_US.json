@@ -125,6 +125,7 @@
       "voice_control": "Voice control",
       "power_saving": "Power saving",
       "wifi_bluetooth": "Wifi & Bluetooth",
+      "web_view": "Web view",
       "localization": "Localization",
       "admin_password": "Admin password",
       "application_credentials": "Application credentials",
@@ -941,6 +942,189 @@
       "add_first_btn_below": "Add your first command by clicking on the button below.",
       "add_commands": "Add commands",
       "color": "Color"
+    },
+    "web_view": {
+      "title": "Web views",
+      "add": "Add web view",
+      "add_description": "The page is shown full screen on the Remote. Zoom, buttons and sign-in are set in the next step.",
+      "empty": "No web views yet. Add a web page to show it on the Remote.",
+      "show": "Show:",
+      "sort": "Sort: Name",
+      "kind": {
+        "USER": "Own",
+        "EXTERNAL": "Integrations"
+      },
+      "clone": "Clone",
+      "clone_name": "{{name}} (copy)",
+      "reset_icon": "Use the default icon",
+      "delete": {
+        "title": "Delete web view",
+        "question": "Are you sure you want to delete this web view? It is also removed from pages and activities."
+      },
+      "integration_note": "This web view belongs to an integration, which sets its address and sign-in. Your changes to the options only apply to this Remote.",
+      "url": {
+        "open": "Open the page in the browser",
+        "invalid": "Enter an http:// or https:// address without user name and password.",
+        "not_encrypted": "An http:// address is not encrypted: the page and any credentials are sent as plain text.",
+        "change": {
+          "title": "Change the address",
+          "question": "The new address is on another site. The authentication, cookies and certificate exception of this web view are removed."
+        }
+      },
+      "auth": {
+        "title": "Authentication",
+        "description": "Sent only to the host of the URL, never to other sites.",
+        "method": "Method",
+        "type": {
+          "none": "No authentication",
+          "basic": "User name and password",
+          "bearer": "Bearer token",
+          "header": "HTTP header"
+        },
+        "username": "User name",
+        "password": "Password",
+        "token": "Token",
+        "header_name": "Header name",
+        "header_value": "Header value",
+        "stored": "A secret is stored. Enter a new one to replace it."
+      },
+      "display": {
+        "title": "Display",
+        "zoom": {
+          "label": "Zoom",
+          "description": "Page zoom in percent, 25 to 400. Default: 100."
+        },
+        "background_color": {
+          "label": "Background color",
+          "description": "While the page loads and behind transparent pages. Default: white."
+        },
+        "user_agent": {
+          "label": "User agent",
+          "description": "How the web view identifies itself to the page, e.g. to get its mobile or desktop layout.",
+          "default": "Default (Remote)",
+          "mobile": "Mobile browser",
+          "desktop": "Desktop browser",
+          "custom": "Custom"
+        }
+      },
+      "navigation": {
+        "title": "Navigation and reload",
+        "show_navigation": {
+          "label": "Show navigation controls",
+          "description": "Back, forward, reload and close in the full-screen web view."
+        },
+        "reload_interval": {
+          "label": "Reload interval",
+          "description": "How often the page reloads while it is shown, in seconds: 10 to 86400, or never.",
+          "never": "Never"
+        }
+      },
+      "page_api": {
+        "title": "Page API",
+        "description": "Pages in this web view can read the Remote's display, battery and power state and get its standby events. The state is shared with every page the web view opens, also with pages of other sites.",
+        "device_api": "Device state API for pages"
+      },
+      "certificate": {
+        "title": "Certificate",
+        "description": "Exception for a page with a self-signed or otherwise invalid certificate. It only applies to the host of the URL.",
+        "global": "The Remote currently accepts invalid certificates on all web pages, see Settings, Web view.",
+        "fingerprint": "SHA-256 fingerprint",
+        "fingerprint_invalid": "A fingerprint has 64 hexadecimal digits, optionally separated by colons.",
+        "allow_invalid": {
+          "label": "Allow invalid certificate",
+          "description": "Accept any certificate of this host. Without effect if a fingerprint is set, which is the safer choice."
+        }
+      },
+      "cookies": {
+        "title": "Cookies",
+        "description": "Set each time before the page is opened. Values are not shown again.",
+        "value": "Value",
+        "domain": "Domain (optional)",
+        "path": "Path (optional)",
+        "add": "Add cookie",
+        "page_host": "Host of the URL"
+      },
+      "settings": {
+        "color_scheme": {
+          "label": "Color scheme",
+          "description": "For pages with a dark design",
+          "dark": "Dark",
+          "light": "Light"
+        },
+        "website_data": {
+          "label": "Website data on close",
+          "description": "What is deleted when a web page is closed. All web pages share their cookies, cache and stored data.",
+          "keep": "Keep",
+          "clear_cache_on_close": "Clear cache",
+          "clear_all_on_close": "Clear all"
+        },
+        "allow_invalid_certificates": {
+          "label": "Allow invalid certificates",
+          "description": "Accept self-signed, expired and other invalid certificates on all web pages. Their connections are then not protected against attackers."
+        }
+      },
+      "buttons": {
+        "title": "Buttons",
+        "description_global": "What the buttons of the Remote do in a full-screen web page, for all web views. A web view can change single buttons. Power and the voice button always keep their function.",
+        "description_entity": "What the buttons of the Remote do in this web view. Buttons without a change follow the settings. Power and the voice button always keep their function.",
+        "home_note": "Pressing and holding Home always closes the web view and shows the home screen.",
+        "preset": {
+          "web_view_functions": "Web view functions",
+          "page_keys": "Keys for the page"
+        },
+        "action": {
+          "inherit": "Default",
+          "function": "Web view function",
+          "key": "Key for the page",
+          "pass": "Normal function"
+        },
+        "name": {
+          "BACK": "Back",
+          "HOME": "Home",
+          "DPAD_UP": "Up",
+          "DPAD_DOWN": "Down",
+          "DPAD_LEFT": "Left",
+          "DPAD_RIGHT": "Right",
+          "DPAD_MIDDLE": "OK",
+          "VOLUME_UP": "Volume up",
+          "VOLUME_DOWN": "Volume down",
+          "CHANNEL_UP": "Channel up",
+          "CHANNEL_DOWN": "Channel down",
+          "MUTE": "Mute",
+          "PREV": "Previous",
+          "PLAY": "Play",
+          "NEXT": "Next",
+          "STOP": "Stop",
+          "RECORD": "Record",
+          "MENU": "Menu",
+          "RED": "Red",
+          "GREEN": "Green",
+          "YELLOW": "Yellow",
+          "BLUE": "Blue"
+        },
+        "function": {
+          "none": "Do nothing",
+          "back": "Back",
+          "forward": "Forward",
+          "back_or_close": "Back or close",
+          "close": "Close",
+          "home": "Go to the home screen",
+          "reload": "Reload",
+          "stop": "Stop loading",
+          "zoom_in": "Zoom in",
+          "zoom_out": "Zoom out",
+          "zoom_reset": "Reset zoom",
+          "scroll_up": "Scroll up",
+          "scroll_down": "Scroll down",
+          "page_up": "One screen up",
+          "page_down": "One screen down",
+          "top": "Top of the page",
+          "bottom": "Bottom of the page",
+          "focus_next": "Next element",
+          "focus_previous": "Previous element",
+          "toggle_navigation": "Show or hide navigation"
+        }
+      }
     },
     "button_mapping": {
       "press": {

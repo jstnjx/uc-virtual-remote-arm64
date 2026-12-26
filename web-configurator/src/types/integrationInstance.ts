@@ -56,6 +56,8 @@ export type IntegrationUpdateStatus = {
   available_version?: string | null;
   checked_at?: string | null;
   error?: string | null;
+  updating?: boolean;
+  last_error?: string | null;
 };
 
 export type InstalledIntegrationManagementItem = {

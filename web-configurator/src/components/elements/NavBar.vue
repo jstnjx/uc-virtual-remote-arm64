@@ -196,7 +196,7 @@ async function setRouteName() {
       await activityGroupsStorage.getActivityGroup(activityGroupId);
     navRouteName.value = translatedProperty(activeAg.name);
   } else if (
-    (props.routeName == "entity" &&
+    ((props.routeName == "entity" || props.routeName == "webview") &&
       router.currentRoute?.value.params.entity_id) ||
     (props.routeName == "remote" && router.currentRoute?.value.params.remote_id)
   ) {

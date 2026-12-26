@@ -152,6 +152,7 @@ export class PlatformDatabase {
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     this.#migrate();
     this.#seed();
+    this.#repairPagePositions();
   }
 
   close() {
@@ -442,7 +443,7 @@ export class PlatformDatabase {
     this.db.prepare(`
       INSERT INTO pages (id,profile_id,name,sort_order,columns_count,rows_count,elements_json,image,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)
-    `).run("home", "default", "Home", 0, 4, 7, "[]", null, timestamp, timestamp);
+    `).run("home", "default", "Home", 1, 4, 7, "[]", null, timestamp, timestamp);
   }
 
   getSetting(key, fallback = null) {
@@ -1090,6 +1091,16 @@ export class PlatformDatabase {
     return this.listProfiles();
   }
 
+  // Page positions start at 1. Pages stored by earlier versions could start at
+  // 0, which other Remotes reject when UC Remote Sync copies the profile.
+  #repairPagePositions() {
+    const profiles = this.db.prepare("SELECT DISTINCT profile_id FROM pages WHERE sort_order<1").all();
+    const update = this.db.prepare("UPDATE pages SET sort_order=? WHERE id=?");
+    for (const { profile_id: profileId } of profiles) {
+      this.listPages(profileId).forEach((page, index) => update.run(index + 1, page.id));
+    }
+  }
+
   listPages(profileId = null) {
     const rows = profileId
       ? this.db.prepare("SELECT * FROM pages WHERE profile_id=? ORDER BY sort_order,name COLLATE NOCASE").all(profileId)
@@ -1135,7 +1146,7 @@ export class PlatformDatabase {
         columns_count=excluded.columns_count,rows_count=excluded.rows_count,elements_json=excluded.elements_json,
         image=excluded.image,image_dim=excluded.image_dim,updated_at=excluded.updated_at
     `).run(
-      id, profileId, String(input.name || existing?.name || id), Number(input.pos ?? input.sort_order ?? existing?.pos ?? 0),
+      id, profileId, String(input.name || existing?.name || id), Math.max(1, Number(input.pos ?? input.sort_order ?? existing?.pos ?? this.listPages(profileId).length + 1)),
       Number(input.columns ?? existing?.columns ?? 4), Number(input.rows ?? existing?.rows ?? 7), jsonString(items),
       input.image ?? existing?.image ?? null, imageDim, existing?.created_at || timestamp, timestamp
     );

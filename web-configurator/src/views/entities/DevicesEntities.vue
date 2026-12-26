@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import WebviewManager from "@/components/ui/WebviewManager.vue";
 import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useTranslation } from "i18next-vue";
@@ -10,7 +9,8 @@ type FilterInstancesType = {
   [key: string]: { [key: string]: any; selected: boolean };
 };
 
-import type { TabItem } from "@/types/ui";
+import type { DropdownItem, TabItem } from "@/types/ui";
+import type { WebviewKind } from "@/types/webview";
 import type { IntegrationDriver } from "@/types/integrationInstance";
 import type { TabType } from "@/types/app";
 
@@ -45,6 +45,9 @@ import AddRemoteIr from "@/components/remote-controller/AddRemoteIr.vue";
 import AddRemoteBt from "@/components/remote-controller/AddRemoteBt.vue";
 import AddDock from "@/components/dock/AddDock.vue";
 import AddIntegration from "@/components/integration/AddIntegration.vue";
+import AddWebview from "@/components/webview/AddWebview.vue";
+import WebviewList from "@/components/webview/WebviewList.vue";
+import DropdownMenu from "@/components/ui/DropdownMenu.vue";
 
 const { t } = useTranslation();
 const route = useRoute();
@@ -57,6 +60,7 @@ const config = configStore();
 const remotesStorage = remotesStore();
 
 const defaultTabItem = { value: "all" };
+const WEBVIEW_TAB = "webview";
 
 const activeTab = ref<TabItem>(defaultTabItem);
 
@@ -75,6 +79,14 @@ const elAddRemoteBt =
 const elAddDock = useTemplateRef<InstanceType<typeof AddDock>>("elAddDock");
 const elAddIntegration =
   useTemplateRef<InstanceType<typeof AddIntegration>>("elAddIntegration");
+
+const elAddWebview =
+  useTemplateRef<InstanceType<typeof AddWebview>>("elAddWebview");
+const elWebviewList =
+  useTemplateRef<InstanceType<typeof WebviewList>>("elWebviewList");
+const webviewSearch = ref("");
+const webviewKind = ref<WebviewKind | null>(null);
+const webviewOrder = ref<"asc" | "desc">("asc");
 
 const listPagination = ref();
 const init = ref(true);
@@ -110,6 +122,10 @@ const tabItems = computed(() => [
     label: t("remote.external_remotes"),
     value: RemoteKind.EXTERNAL,
   },
+  {
+    label: t("web_view.title"),
+    value: WEBVIEW_TAB,
+  },
 ]);
 
 const paramEntityTypes = computed(() => {
@@ -138,6 +154,19 @@ const paramInstances = computed(() => {
     .map(([key, _value]) => key)
     .join(",");
 });
+
+const isTabWebview = computed(() => activeTab.value.value === WEBVIEW_TAB);
+
+const webviewKinds = computed<DropdownItem[]>(() => [
+  { value: "", label: t("ui.all") },
+  { value: "USER", label: t("web_view.kind.USER") },
+  { value: "EXTERNAL", label: t("web_view.kind.EXTERNAL") },
+]);
+const webviewKindLabel = computed(
+  () =>
+    webviewKinds.value.find(({ value }) => value === (webviewKind.value ?? ""))
+      ?.label,
+);
 
 const isTabBt = computed(() => activeTab.value.value == RemoteKind.BT);
 
@@ -195,6 +224,9 @@ watch(activeTab, () => {
     return;
   }
 
+  hasAssignedEntities.value = false;
+  // The web views have a list of their own, which doesn't report back.
+  if (isTabWebview.value) rememberView();
   if (elEntityList.value) {
     elEntityList.value.clearAssignedEntities();
   }
@@ -240,12 +272,21 @@ function startAdd(type: string) {
   }
 }
 
+function startDelete() {
+  (isTabWebview.value
+    ? elWebviewList.value
+    : elEntityList.value
+  )?.startDelete();
+}
+
 function startDirectAdd() {
   if (btSlotsFull.value) {
     return;
   }
 
-  if (activeTab.value.value == RemoteKind.BT) {
+  if (isTabWebview.value) {
+    elAddWebview.value?.open();
+  } else if (activeTab.value.value == RemoteKind.BT) {
     elAddRemoteBt.value?.open();
   } else if (activeTab.value.value == RemoteKind.IR) {
     elAddRemoteIr.value?.open();
@@ -265,7 +306,10 @@ function startDriverRegister(driver: IntegrationDriver) {
 function saveToStorage(pagination: PaginationMeta) {
   listPagination.value = pagination;
   savePaginationLimit(pagination.limit);
+  rememberView();
+}
 
+function rememberView() {
   const message = {
     activeTab: activeTab.value,
     searchText: searchText.value,
@@ -293,7 +337,7 @@ onMounted(async () => {
     filterInstances.value = mData.filterInstances as FilterInstancesType;
     listPagination.value = mData.pagination;
 
-    if (hasPaginationLimit()) {
+    if (listPagination.value && hasPaginationLimit()) {
       const storagePagLimit = getPaginationLimit();
 
       if (storagePagLimit != listPagination.value.limit) {
@@ -309,6 +353,8 @@ onMounted(async () => {
     goTo(tabItems.value[2]);
   } else if (currentPagePath.includes("category=external")) {
     goTo(tabItems.value[3]);
+  } else if (currentPagePath.includes("category=webview")) {
+    goTo(tabItems.value[4]);
   }
 
   init.value = false;
@@ -331,6 +377,12 @@ onMounted(async () => {
             :debouncing="true"
             :small="true"
             :has-sibling="activeTab.value === 'all'"
+          />
+          <UCSearch
+            v-if="isTabWebview"
+            v-model="webviewSearch"
+            :debouncing="true"
+            :small="true"
           />
           <FilterDropdown
             v-if="activeTab.value === 'all'"
@@ -360,11 +412,44 @@ onMounted(async () => {
           <button
             v-show="hasAssignedEntities"
             class="button button--secondary button--icon"
-            @click="elEntityList?.startDelete()"
+            @click="startDelete"
           >
             <i class="fa-light fa-trash"></i>
           </button>
         </Transition>
+        <template v-if="isTabWebview">
+          <DropdownMenu
+            :list-data="webviewKinds"
+            :on-right="true"
+            @item-click="
+              (item: DropdownItem) =>
+                (webviewKind = (item.value || null) as WebviewKind | null)
+            "
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="button button--tertiary webview-filter"
+              >
+                <span>{{ $t("web_view.show") }}</span>
+                {{ webviewKindLabel }}
+                <i class="fa-light fa-chevron-down"></i>
+              </button>
+            </template>
+          </DropdownMenu>
+          <button
+            type="button"
+            class="button button--tertiary webview-filter"
+            :aria-label="$t('web_view.sort')"
+            @click="webviewOrder = webviewOrder === 'asc' ? 'desc' : 'asc'"
+          >
+            <span>{{ $t("web_view.sort") }}</span>
+            <i
+              class="fa-light"
+              :class="webviewOrder === 'asc' ? 'fa-arrow-up' : 'fa-arrow-down'"
+            ></i>
+          </button>
+        </template>
         <button
           class="button button--primary"
           :class="{
@@ -377,7 +462,8 @@ onMounted(async () => {
         >
           <i class="fa-light fa-plus"></i>
           <span v-if="!isSmallScreen">
-            <template v-if="activeTab.value == RemoteKind.BT">{{
+            <template v-if="isTabWebview">{{ $t("web_view.add") }}</template>
+            <template v-else-if="activeTab.value == RemoteKind.BT">{{
               $t("remote.add_device_bt.title_short")
             }}</template>
             <template v-else-if="activeTab.value == RemoteKind.IR">{{
@@ -396,10 +482,17 @@ onMounted(async () => {
         })
       }}
     </p>
-    <WebviewManager v-if="activeTab.value === 'all'" />
     <div class="page-devices__body">
+      <WebviewList
+        v-if="!init && isTabWebview"
+        ref="elWebviewList"
+        :search-text="webviewSearch"
+        :kind="webviewKind"
+        :order="webviewOrder"
+        @selected="(any: boolean) => (hasAssignedEntities = any)"
+      />
       <BaseEntityList
-        v-if="!init"
+        v-else-if="!init"
         ref="elEntityList"
         :search-text="searchText"
         :filter-entity-types="paramEntityTypes"
@@ -425,5 +518,27 @@ onMounted(async () => {
   <AddRemoteIr ref="elAddRemoteIr" />
   <AddRemoteBt ref="elAddRemoteBt" />
   <AddDock ref="elAddDock" />
+  <AddWebview ref="elAddWebview" />
   <AddIntegration ref="elAddIntegration" :mode-advanced="modeAdvanced" />
 </template>
+<style lang="scss" scoped>
+@use "@/assets/vars/variables";
+
+.webview-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+
+  i {
+    margin: 0 !important;
+  }
+
+  // The tab selector needs the space next to them.
+  @media screen and (max-width: variables.$bp-tablet) {
+    span {
+      display: none;
+    }
+  }
+}
+</style>

@@ -8,6 +8,7 @@ const ROUTE_ROOT = "/management/installed-integrations";
 const CORE_INSTANCE_ROOT = "/api/intg/instances/";
 const ATTACHED = Symbol.for("ucvr.installed-integration-management.attached");
 const MAX_BODY = 64 * 1024;
+const UPDATE_RESPONSE_MS = 20_000;
 
 function json(response, status, payload) {
   const value = JSON.stringify(payload);
@@ -295,7 +296,9 @@ export async function installedIntegrationItems(platform) {
         available: Boolean(update.update_available),
         available_version: update.available_version || null,
         checked_at: update.checked_at || null,
-        error: update.check_error || null
+        error: update.check_error || null,
+        updating: Boolean(service.updating?.(id)),
+        last_error: service.lastUpdateError?.(id) || null
       } : null,
       managed: managed ? {
         container: managed.container,
@@ -463,8 +466,16 @@ export async function performInstalledIntegrationAction(platform, id, action, in
     }
   } else if (action === "update") {
     if (native) throw Object.assign(new Error("Native custom integrations are updated by uploading a newer tar.gz with Update enabled"), { status: 409 });
-    const result = await platform.externalIntegrations.update(runtimeId);
-    if (!result) throw Object.assign(new Error("Managed integration update is unavailable"), { status: 404 });
+    if (!managed) throw Object.assign(new Error("Managed integration update is unavailable"), { status: 404 });
+    // Building an image can take longer than a reverse proxy keeps a request
+    // open. Answer early; the integration reports `update.updating` and
+    // `update.last_error` until the update is finished.
+    const job = platform.externalIntegrations.update(runtimeId);
+    job.catch(() => {});
+    let timer;
+    const pending = new Promise((resolve) => { timer = setTimeout(() => resolve("UPDATING"), UPDATE_RESPONSE_MS); });
+    const state = await Promise.race([job.then(() => "UPDATED"), pending]).finally(() => clearTimeout(timer));
+    return { code: "OK", action, integration_id: record.id, state };
   } else {
     throw Object.assign(new Error(`Unsupported integration action ${action}`), { status: 400 });
   }

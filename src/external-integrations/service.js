@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { logger } from "../shared/logger.js";
+import { coreEndpointEnvironment } from "../shared/integration-environment.js";
 import { runProcess } from "../shared/process.js";
 
 const log = logger("external-integrations");
@@ -446,6 +447,32 @@ CMD ["/usr/local/bin/driver"]
   throw new Error("No Dockerfile or supported source stack was detected");
 }
 
+// "1.2.3" and "v1.2.3" name the same release.
+function versionNames(version) {
+  const value = String(version || "").trim();
+  if (!/^v?\d/i.test(value)) return [value];
+  return /^v/i.test(value) ? [value, value.slice(1)] : [value, `v${value}`];
+}
+
+// What the user asked for. A release record stores the resolved version; using
+// that for update checks would pin the integration to the installed release.
+function requestedVersion(record) {
+  if (record.requested_version) return String(record.requested_version);
+  return record.source === "release" ? "latest" : String(record.version || "latest");
+}
+
+function childRunning(child) {
+  return Boolean(child) && child.exitCode === null && child.signalCode === null;
+}
+
+// Managed processes lead their own process group: `sh -lc "npm start"` starts
+// npm, another shell and node, and all of them have to stop.
+function signalGroup(child, signal) {
+  if (!child?.pid) return false;
+  try { process.kill(-child.pid, signal); return true; }
+  catch { return false; }
+}
+
 async function portAvailable(host, port) {
   return await new Promise((resolve) => {
     const socket = net.createConnection({ host, port });
@@ -493,6 +520,7 @@ export class ExternalIntegrationService {
     this.registryFailed = false;
     this.jobs = new Map();
     this.updateJobs = new Map();
+    this.updateErrors = new Map();
     this.updateCache = { checkedAt: 0, items: [] };
     this.updatePromise = null;
     this.eventListener = null;
@@ -790,7 +818,7 @@ export class ExternalIntegrationService {
     try {
       if (record.source === "release" && runtimeProfile(entry).process_release) {
         const profile = runtimeProfile(entry);
-        const release = await this.#githubProcessRelease(profile, record.version === "latest" ? "latest" : (record.release_tag || record.version));
+        const release = await this.#githubProcessRelease(profile, requestedVersion(record));
         const installed = String(record.release_tag || (record.version ? `v${String(record.version).replace(/^v/i, "")}` : ""));
         const available = String(release.tag_name || "");
         return {
@@ -805,7 +833,7 @@ export class ExternalIntegrationService {
       if (record.source === "build" && ownerRepo(entry.repository)) {
         const appDir = path.join(this.appsDir, slug(entry.id));
         const installed = record.revision || await this.#localRepositoryRevision(appDir);
-        const available = await this.#remoteRepositoryRevision(entry.repository, record.version || "latest");
+        const available = await this.#remoteRepositoryRevision(entry.repository, requestedVersion(record));
         return {
           ...base,
           installed_ref: installed,
@@ -854,7 +882,7 @@ export class ExternalIntegrationService {
     const auth = this.#gitAuth(repository);
     const ref = String(version || "latest").trim();
     const patterns = ref && ref !== "latest"
-      ? [`refs/tags/${ref}^{}`, `refs/tags/${ref}`, `refs/heads/${ref}`]
+      ? [...versionNames(ref).flatMap((name) => [`refs/tags/${name}^{}`, `refs/tags/${name}`]), `refs/heads/${ref}`]
       : ["HEAD"];
     const result = await this.runner("git", [...auth.args, "ls-remote", repository, ...patterns], {
       timeoutMs: 20_000,
@@ -906,7 +934,10 @@ export class ExternalIntegrationService {
     }
     const controller = new AbortController();
     const job = { controller, promise: null };
-    job.promise = this.#performUpdate(record, controller).finally(() => this.updateJobs.delete(key));
+    this.updateErrors.delete(key);
+    job.promise = this.#performUpdate(record, controller)
+      .catch((error) => { this.updateErrors.set(key, error.message); throw error; })
+      .finally(() => this.updateJobs.delete(key));
     this.updateJobs.set(key, job);
     return job.promise;
   }
@@ -916,32 +947,61 @@ export class ExternalIntegrationService {
     if (!entry) throw Object.assign(new Error(`Registry entry for ${record.driver_id} was not found`), { status: 404 });
     const dbRecord = this.platform.db.listIntegrations().find((item) => String(item.driver_id || item.metadata?.driver_id || item.id) === String(record.driver_id)) || null;
     const wasEnabled = dbRecord?.enabled !== false;
-    if (dbRecord) await this.platform.integrations.disconnect(dbRecord.id).catch(() => {});
     const installJob = {
       registryId: entry.id,
       driverId: record.driver_id,
-      source: record.source || "auto",
-      version: record.version || "latest",
+      // An image cannot be used after moving to a host without Docker.
+      source: record.source === "image" && !this.dockerAvailable ? "auto" : record.source || "auto",
+      version: requestedVersion(record),
       controller
     };
     try {
-      const resolved = await this.#install(entry, installJob, { port: record.port, installedAt: record.installed_at });
+      const resolved = await this.#install(entry, installJob, {
+        port: record.port,
+        installedAt: record.installed_at,
+        beforeStop: async () => {
+          if (dbRecord) await this.platform.integrations.disconnect(dbRecord.id).catch(() => {});
+        }
+      });
       if (dbRecord) {
         this.platform.db.updateIntegration(dbRecord.id, {
           url: integrationWebSocketUrl(this.integrationHost, resolved.port, entry),
           enabled: wasEnabled,
           last_error: null
         });
-        if (wasEnabled) await this.platform.integrations.connect(dbRecord.id);
+        if (wasEnabled) await this.#connectUpdated(dbRecord.id);
       }
       this.invalidateUpdateCache();
-      const info = await this.updateInfo(record.driver_id, true);
+      const info = await this.updateInfo(record.driver_id, true).catch(() => null);
       log.info(`Updated managed integration ${record.driver_id}${info?.current_version ? ` to ${info.current_version}` : ""}`);
       return info || { driver_id: record.driver_id, updated: true };
     } catch (error) {
+      log.error(`Updating managed integration ${record.driver_id} failed:`, error);
       if (dbRecord && wasEnabled) await this.platform.integrations.connect(dbRecord.id).catch(() => {});
       throw error;
     }
+  }
+
+  // The new version is installed at this point. A driver that needs a moment
+  // to accept its connection is not a failed update: the integration manager
+  // keeps reconnecting.
+  async #connectUpdated(id) {
+    for (const wait of [0, 1000, 2500]) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      try { await this.platform.integrations.connect(id); return true; }
+      catch (error) { log.warn(`${id} is updated but not connected yet:`, error.message); }
+    }
+    return false;
+  }
+
+  updating(idOrDriver) {
+    const record = this.managedRecord(idOrDriver);
+    return Boolean(record && this.updateJobs.has(String(record.driver_id)));
+  }
+
+  lastUpdateError(idOrDriver) {
+    const record = this.managedRecord(idOrDriver);
+    return (record && this.updateErrors.get(String(record.driver_id))) || null;
   }
 
   job(driverId) { return this.jobs.get(String(driverId)) || null; }
@@ -1142,7 +1202,22 @@ export class ExternalIntegrationService {
     job.progress = Math.max(86, Number(job.progress || 0));
     job.message = "Starting integration container";
     job.updatedAt = new Date().toISOString();
-    await this.#removeContainer(container, false);
+    await options.beforeStop?.();
+    await this.#stopProcess(driverId);
+    // Keep the previous container until the new one works.
+    const previous = `${container}-previous`;
+    await this.#removeContainer(previous, false);
+    const renamed = await this.#docker(["rename", container, previous], { timeoutMs: 30_000, rejectOnError: false });
+    const hasPrevious = renamed.code === 0;
+    if (hasPrevious) await this.#docker(["stop", previous], { timeoutMs: 60_000, rejectOnError: false });
+    else await this.#removeContainer(container, false);
+    const restorePrevious = async () => {
+      await this.#removeContainer(container, false);
+      if (!hasPrevious) return;
+      await this.#docker(["rename", previous, container], { timeoutMs: 30_000, rejectOnError: false });
+      await this.#docker(["start", container], { timeoutMs: 60_000, rejectOnError: false });
+      log.info(`Restored the previous container of ${driverId}`);
+    };
     const config = writableDirectory(path.join(this.configDir, container));
     const data = writableDirectory(path.join(this.runtimeDataDir, container));
     const hostConfig = this.#hostPath(config);
@@ -1154,6 +1229,7 @@ export class ExternalIntegrationService {
       UC_INTEGRATION_INTERFACE: "0.0.0.0",
       UC_INTEGRATION_HTTP_PORT: String(port),
       UC_DISABLE_MDNS_PUBLISH: "true",
+      ...coreEndpointEnvironment(this.platform),
       PYTHONUNBUFFERED: "1",
       ...(profile.environment || {})
     };
@@ -1179,15 +1255,21 @@ export class ExternalIntegrationService {
     }
     args.push(image);
     if (profile.command) args.push("sh", "-lc", String(profile.command));
-    await this.#jobCommand(job, process.env.UCVR_DOCKER_BIN || "docker", args, { timeoutMs: 120_000 });
+    try {
+      await this.#jobCommand(job, process.env.UCVR_DOCKER_BIN || "docker", args, { timeoutMs: 120_000 });
+    } catch (error) {
+      await restorePrevious();
+      throw error;
+    }
     if (!await waitForPort(this.integrationHost, port, Number(process.env.UCVR_INTEGRATION_START_TIMEOUT_MS || 45_000))) {
       const tail = await this.containerLogs(container, { tail: 100 }).catch(() => "");
-      await this.#removeContainer(container, false);
+      await restorePrevious();
       throw new Error(`Container ${container} did not open Integration API port ${port}.${tail ? ` Last output: ${tail.slice(-2000)}` : ""}`);
     }
+    if (hasPrevious) await this.#removeContainer(previous, false);
     const record = {
       registry_id: entry.id, driver_id: driverId, name: entry.name || driverId, repository: entry.repository,
-      container, image, source, port, version: job.version,
+      container, image, source, port, version: job.version, requested_version: job.version || "latest",
       websocket_path: integrationWebSocketPath(entry) || null,
       ...(revision ? { revision } : {}), ...(digest ? { digest } : {}),
       installed_at: options.installedAt || existing?.installed_at || new Date().toISOString(), updated_at: new Date().toISOString()
@@ -1199,6 +1281,58 @@ export class ExternalIntegrationService {
     return { ...record, driverId };
   }
 
+  #git(job, appDir, args, options = {}) {
+    return this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, ...args], { timeoutMs: 60_000, ...options });
+  }
+
+  // Bring the checkout's remote references up to date without touching the
+  // files a running integration uses.
+  async #fetchSource(entry, job, appDir) {
+    if (fs.existsSync(path.join(appDir, ".git"))) {
+      try {
+        await this.#git(job, appDir, ["remote", "set-url", "origin", entry.repository]);
+        // --force: repositories move tags such as "latest"; git otherwise
+        // rejects them ("would clobber existing tag") and fails the fetch.
+        await this.#git(job, appDir, ["fetch", "origin", "--tags", "--prune", "--force"], { timeoutMs: 180_000 });
+        await this.#git(job, appDir, ["remote", "set-head", "origin", "--auto"])
+          .catch((error) => log.debug(`${entry.id}: default branch lookup failed:`, error.message));
+        return;
+      } catch (error) {
+        if (job.controller.signal.aborted) throw error;
+        log.warn(`${entry.id}: updating the checkout failed, cloning again:`, error.message);
+      }
+    }
+    // Clone next to the current checkout, so a failure leaves that one intact.
+    const fresh = `${appDir}.new`;
+    fs.rmSync(fresh, { recursive: true, force: true });
+    try {
+      await this.#jobCommand(job, "git", ["clone", "--filter=blob:none", entry.repository, fresh], { timeoutMs: 180_000 });
+      fs.rmSync(appDir, { recursive: true, force: true });
+      fs.renameSync(fresh, appDir);
+    } finally {
+      fs.rmSync(fresh, { recursive: true, force: true });
+    }
+  }
+
+  // A version can be a tag with or without its leading "v", a branch or a
+  // commit. Branches resolve to the fetched remote state, not a local copy.
+  async #checkoutSource(job, appDir, version) {
+    const requested = String(version || "latest").trim() || "latest";
+    const candidates = requested === "latest"
+      ? ["refs/remotes/origin/HEAD"]
+      : [...versionNames(requested).map((name) => `refs/tags/${name}`), `refs/remotes/origin/${requested}`, requested];
+    for (const candidate of candidates) {
+      const result = await this.#git(job, appDir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${candidate}^{commit}`], { rejectOnError: false });
+      const revision = String(result?.stdout || "").trim().match(/^[0-9a-f]{40}$/im)?.[0];
+      if (!revision) continue;
+      await this.#git(job, appDir, ["checkout", "--force", "--detach", revision], { timeoutMs: 120_000 });
+      return revision;
+    }
+    throw Object.assign(new Error(requested === "latest"
+      ? "The default branch of the integration repository could not be determined"
+      : `Version ${requested} was not found in the integration repository`), { status: 404 });
+  }
+
   async #build(entry, image, job) {
     job.phase = "source";
     job.progress = 12;
@@ -1207,17 +1341,8 @@ export class ExternalIntegrationService {
     const repo = ownerRepo(entry.repository);
     if (!repo) throw new Error(`Unsupported repository URL: ${entry.repository}`);
     const appDir = path.join(this.appsDir, slug(entry.id));
-    if (fs.existsSync(path.join(appDir, ".git"))) {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "fetch", "--all", "--tags", "--prune"], { timeoutMs: 120_000 });
-    } else {
-      fs.rmSync(appDir, { recursive: true, force: true });
-      await this.#jobCommand(job, "git", ["clone", "--filter=blob:none", entry.repository, appDir], { timeoutMs: 180_000 });
-    }
-    if (job.version && job.version !== "latest") {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "checkout", "--force", job.version], { timeoutMs: 60_000 });
-    } else {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "reset", "--hard", "origin/HEAD"], { timeoutMs: 60_000 }).catch(() => {});
-    }
+    await this.#fetchSource(entry, job, appDir);
+    await this.#checkoutSource(job, appDir, job.version);
     const profile = runtimeProfile(entry);
     const metadataBackups = profile.patch_driver_metadata ? this.#patchDriverMetadata(appDir, baseDriverId(entry), `${entry.name || entry.id} (external)`) : [];
     let dockerfile = profile.dockerfile || (!profile.skip_repo_dockerfile && findFile(appDir, ["Dockerfile", "docker/Dockerfile", "Dockerfile.prod"]));
@@ -1359,30 +1484,79 @@ export class ExternalIntegrationService {
 
   async #installProcess(entry, job, options = {}, profile = runtimeProfile(entry)) {
     const driverId = baseDriverId(entry);
-    const processName = `ucvr-intg-${slug(entry.id)}`;
     const existing = this.managedRecord(driverId);
-    const requestedPort = Number(options.port || existing?.port || 0);
-    const port = requestedPort > 0 ? requestedPort : await this.#nextPort();
     const appDir = path.join(this.appsDir, slug(entry.id));
     const repo = ownerRepo(entry.repository);
     if (!repo) throw new Error(`Unsupported repository URL for process runtime: ${entry.repository}`);
 
-    await this.#stopProcess(driverId);
     job.phase = "source";
     job.progress = 12;
     job.message = "Preparing integration source";
     job.updatedAt = new Date().toISOString();
-    if (fs.existsSync(path.join(appDir, ".git"))) {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "fetch", "--all", "--tags", "--prune"], { timeoutMs: 120_000 });
-    } else {
-      fs.rmSync(appDir, { recursive: true, force: true });
-      await this.#jobCommand(job, "git", ["clone", "--filter=blob:none", entry.repository, appDir], { timeoutMs: 180_000 });
+    // Download first: a network or repository error must not take a working integration down.
+    const previousRevision = existing?.runtime === "process" ? await this.#localRepositoryRevision(appDir).catch(() => null) : null;
+    await this.#fetchSource(entry, job, appDir);
+    await options.beforeStop?.();
+    await this.#stopProcess(driverId);
+    const backups = this.#backupRuntime(appDir);
+    try {
+      const result = await this.#installProcessRuntime(entry, job, options, profile);
+      this.#discardBackups(backups);
+      return result;
+    } catch (error) {
+      await this.#stopProcess(driverId);
+      if (existing?.runtime === "process" && !job.controller.signal.aborted) {
+        await this.#restoreProcess(entry, job, profile, existing, appDir, previousRevision, backups)
+          .catch((restoreError) => log.warn(`Unable to restore the previous version of ${driverId}:`, restoreError.message));
+      }
+      throw error;
     }
-    if (job.version && job.version !== "latest") {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "checkout", "--force", job.version], { timeoutMs: 60_000 });
-    } else {
-      await this.#jobCommand(job, "git", ["-c", `safe.directory=${appDir}`, "-C", appDir, "reset", "--hard", "origin/HEAD"], { timeoutMs: 60_000 }).catch(() => {});
+  }
+
+  // Directories that an update replaces. Renaming is instant, so the previous
+  // runtime can be put back without downloading anything.
+  #backupRuntime(appDir) {
+    const backups = [];
+    for (const name of [".ucvr-release", "node_modules"]) {
+      const current = path.join(appDir, name);
+      const backup = path.join(appDir, `.ucvr-previous-${name.replace(/^\./, "")}`);
+      fs.rmSync(backup, { recursive: true, force: true });
+      if (!fs.existsSync(current)) continue;
+      fs.renameSync(current, backup);
+      backups.push({ current, backup });
     }
+    return backups;
+  }
+
+  #discardBackups(backups) {
+    for (const { backup } of backups) fs.rmSync(backup, { recursive: true, force: true });
+  }
+
+  async #restoreProcess(entry, job, profile, existing, appDir, revision, backups) {
+    if (revision) await this.#checkoutSource(job, appDir, revision);
+    for (const { current, backup } of backups) {
+      if (!fs.existsSync(backup)) continue;
+      fs.rmSync(current, { recursive: true, force: true });
+      fs.renameSync(backup, current);
+    }
+    if (profile.patch_driver_metadata) this.#patchDriverMetadata(appDir, existing.driver_id, `${entry.name || entry.id} (external)`);
+    await this.#startProcess(existing);
+    if (!await this.#waitForProcess(existing, 20_000)) throw new Error("the previous process did not start");
+    log.info(`Restored the previous version of ${existing.driver_id}`);
+  }
+
+  async #installProcessRuntime(entry, job, options, profile) {
+    const driverId = baseDriverId(entry);
+    const processName = `ucvr-intg-${slug(entry.id)}`;
+    const existing = this.managedRecord(driverId);
+    const appDir = path.join(this.appsDir, slug(entry.id));
+    let port = Number(options.port || existing?.port || 0);
+    if (port > 0 && !await portAvailable(this.integrationHost, port)) {
+      log.warn(`Port ${port} of ${driverId} is used by another process; choosing a different one`);
+      port = 0;
+    }
+    if (!port) port = await this.#nextPort();
+    await this.#checkoutSource(job, appDir, job.version);
 
     if (profile.patch_driver_metadata) this.#patchDriverMetadata(appDir, driverId, `${entry.name || entry.id} (external)`);
     const stack = detectStack(appDir, profile);
@@ -1461,6 +1635,7 @@ export class ExternalIntegrationService {
       UC_INTEGRATION_INTERFACE: this.integrationHost,
       UC_INTEGRATION_HTTP_PORT: String(port),
       UC_DISABLE_MDNS_PUBLISH: "true",
+      ...coreEndpointEnvironment(this.platform),
       PYTHONUNBUFFERED: "1",
       PYTHONDONTWRITEBYTECODE: "1",
       PYTHONPATH: [appDir, process.env.PYTHONPATH].filter(Boolean).join(":"),
@@ -1470,7 +1645,7 @@ export class ExternalIntegrationService {
     const revision = runtimeSource === "build" ? await this.#localRepositoryRevision(appDir).catch(() => null) : null;
     const record = {
       registry_id: entry.id, driver_id: driverId, name: entry.name || driverId, repository: entry.repository,
-      container: processName, runtime: "process", image: null, source: runtimeSource, port, version: runtimeVersion,
+      container: processName, runtime: "process", image: null, source: runtimeSource, port, version: runtimeVersion, requested_version: job.version || "latest",
       websocket_path: integrationWebSocketPath(entry) || null,
       runtime_command: command, runtime_args: args, runtime_cwd: runtimeCwd, runtime_env: environment,
       runtime_uid: identity.uid ?? null, runtime_gid: identity.gid ?? null, log_path: logPath,
@@ -1484,7 +1659,7 @@ export class ExternalIntegrationService {
     job.progress = 86;
     job.message = "Starting integration process";
     await this.#startProcess(record);
-    if (!await waitForPort(this.integrationHost, port, Number(process.env.UCVR_INTEGRATION_START_TIMEOUT_MS || 45_000))) {
+    if (!await this.#waitForProcess(record, Number(process.env.UCVR_INTEGRATION_START_TIMEOUT_MS || 45_000))) {
       const output = tailFile(logPath, 100);
       await this.#stopProcess(driverId);
       throw new Error(`Integration process ${processName} did not open Integration API port ${port}.${output ? ` Last output: ${output.slice(-2000)}` : ""}`);
@@ -1495,18 +1670,19 @@ export class ExternalIntegrationService {
     this.invalidateUpdateCache();
     job.progress = 90;
     job.message = "Integration process ready";
-    log.info(`${entry.name || entry.id} process ready: ${processName}, port=${port}, source=build`);
+    log.info(`${entry.name || entry.id} process ready: ${processName}, port=${port}, source=${runtimeSource}`);
     return { ...record, driverId };
   }
 
   async #startProcess(record) {
     if (!record || record.runtime !== "process" || !record.driver_id) return false;
     const current = this.processes.get(record.driver_id);
-    if (current?.child && current.child.exitCode === null) return true;
+    if (childRunning(current?.child)) return true;
     fs.mkdirSync(path.dirname(record.log_path), { recursive: true });
     const logFd = fs.openSync(record.log_path, "a");
     const options = {
       cwd: record.runtime_cwd || this.root,
+      detached: true,
       env: { ...process.env, ...(record.runtime_env || {}) },
       stdio: ["ignore", logFd, logFd],
       ...(Number.isInteger(record.runtime_uid) ? { uid: record.runtime_uid } : {}),
@@ -1532,21 +1708,37 @@ export class ExternalIntegrationService {
     const runtime = this.processes.get(driverId);
     if (!runtime?.child) return false;
     runtime.stopping = true;
-    try { runtime.child.kill("SIGTERM"); } catch {}
-    for (let attempt = 0; attempt < 20 && runtime.child.exitCode === null; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    signalGroup(runtime.child, "SIGTERM");
+    for (let attempt = 0; attempt < 40 && signalGroup(runtime.child, 0); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 125));
     }
-    if (runtime.child.exitCode === null) {
-      try { runtime.child.kill("SIGKILL"); } catch {}
+    if (signalGroup(runtime.child, "SIGKILL")) {
+      for (let attempt = 0; attempt < 20 && signalGroup(runtime.child, 0); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     }
     this.processes.delete(driverId);
     return true;
   }
 
+  // Ready means the started process itself is up. An open port alone could
+  // belong to a leftover of an earlier run.
+  async #waitForProcess(record, timeoutMs) {
+    const alive = () => childRunning(this.processes.get(record.driver_id)?.child);
+    const deadline = Date.now() + timeoutMs;
+    while (alive() && Date.now() < deadline) {
+      if (await waitForPort(this.integrationHost, record.port, Math.min(1000, Math.max(1, deadline - Date.now())))) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (alive() && !await portAvailable(this.integrationHost, record.port)) return true;
+      }
+    }
+    return false;
+  }
+
   runtimeStatus(record) {
     if (!record || record.runtime !== "process") return null;
     const runtime = this.processes.get(record.driver_id);
-    const running = Boolean(runtime?.child && runtime.child.exitCode === null);
+    const running = childRunning(runtime?.child);
     return {
       state: running ? "running" : "stopped",
       running,
@@ -1646,7 +1838,7 @@ export class ExternalIntegrationService {
       if (record.runtime === "process") {
         try {
           await this.#startProcess(record);
-          if (!await waitForPort(this.integrationHost, record.port, 15_000)) {
+          if (!await this.#waitForProcess(record, 15_000)) {
             log.warn(`Managed process ${record.driver_id} did not reopen Integration API port ${record.port}`);
           }
         } catch (error) {
@@ -1689,7 +1881,7 @@ export class ExternalIntegrationService {
     if (record.runtime === "process") {
       if (running) {
         await this.#startProcess(record);
-        return await waitForPort(this.integrationHost, record.port, 20_000);
+        return await this.#waitForProcess(record, 20_000);
       }
       await this.#stopProcess(record.driver_id);
       return true;

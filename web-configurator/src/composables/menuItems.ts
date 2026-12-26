@@ -73,6 +73,11 @@ export function useMenuItems() {
         icon: "fa-light fa-wifi",
       },
       {
+        value: "web-view",
+        label: "page.web_view",
+        icon: "fa-light fa-window",
+      },
+      {
         value: "localization",
         label: "page.localization",
         icon: "fa-light fa-globe",

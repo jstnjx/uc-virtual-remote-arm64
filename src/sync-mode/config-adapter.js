@@ -1,5 +1,5 @@
 import { installSyncModeNetworkConfigBridge } from "./network-config-bridge.js";
-import { installSyncModePairing } from "./pairing.js";
+import { installSyncModeSatellites } from "./satellites.js";
 
 const DRIVER_ID = "remote_sync";
 const STABLE_SETUP_PHASES = new Set([
@@ -35,7 +35,12 @@ function publicSnapshot(service) {
     },
     integration: cached?.integration || null,
     managed: cached?.managed || null,
+    runtime_update: cached?.runtime_update || null,
     job: cached?.job || null,
+    command: service.command || null,
+    notice: service.commandNotice || null,
+    provisioning: service.provisioning || null,
+    discovered: service.discovered || null,
     agent: cached?.agent || { health: null, status: null, satellites: [] },
     warnings: [
       ...(settings.enabled ? cached?.warnings || [] : []),
@@ -132,10 +137,12 @@ async function finalizeManagedIntegration(service, timeoutMs = 15 * 60_000) {
 }
 
 export function installSyncModeConfigurationAdapter(service) {
-  installSyncModePairing(service);
+  installSyncModeSatellites(service);
   service.lastStatus = null;
   service.commandRunning = false;
+  service.command = null;
   service.commandError = null;
+  service.commandNotice = null;
   service.refreshPromise = null;
   service.lastRefreshAt = 0;
   service.networkBridgeInstalled = false;
@@ -171,7 +178,16 @@ export function installSyncModeConfigurationAdapter(service) {
   const originalApply = service.apply.bind(service);
   service.apply = async (patch = {}, options = {}) => {
     const result = await originalApply(patch, options);
-    await finalizeManagedIntegration(service);
+    try {
+      await finalizeManagedIntegration(service);
+    } catch (error) {
+      // Installing another version failed; keep the present one running.
+      const external = service.platform.externalIntegrations;
+      if (external.managedRecord(DRIVER_ID)) {
+        await external.setRunning(DRIVER_ID, true).catch(() => {});
+      }
+      throw error;
+    }
     return service.status(true).catch(() => result);
   };
 
@@ -215,7 +231,10 @@ export function installSyncModeConfigurationAdapter(service) {
     if (Object.keys(settingsPatch).length) service.update(settingsPatch);
 
     if (action === "save" || action === "refresh") {
-      if (action === "refresh") service.lastRefreshAt = 0;
+      if (action === "refresh") {
+        service.lastRefreshAt = 0;
+        if (!service.commandRunning) service.commandError = null;
+      }
       return service.configurationState(true);
     }
 
@@ -225,7 +244,9 @@ export function installSyncModeConfigurationAdapter(service) {
     }
 
     service.commandRunning = true;
+    service.command = action;
     service.commandError = null;
+    service.commandNotice = null;
     setImmediate(async () => {
       try {
         if (action === "apply" || action === "enable") {
@@ -236,15 +257,28 @@ export function installSyncModeConfigurationAdapter(service) {
           await service.rotateCredentials();
         } else if (action === "sync") {
           await service.sync(false);
+          service.commandNotice = "Synchronization finished.";
         } else if (action === "preview") {
           await service.sync(true);
+          service.commandNotice = "Preview finished.";
         } else if (action === "pair-satellite") {
-          await service.pairSatellite(patch.satellite || {});
+          const result = await service.pairSatellite(patch.satellite || {});
+          service.commandNotice = `Added ${result?.name || "the Remote"}.`;
+        } else if (action === "discover") {
+          const found = await service.discoverSatellites();
+          if (!found.length) {
+            service.commandNotice =
+              "No Remote that is ready to pair was found. Add it by its address.";
+          }
+        } else if (action === "update-runtime") {
+          await service.updateRuntime();
+          service.commandNotice = "Remote Sync was updated.";
         } else if (action === "satellite-action") {
-          await service.satelliteAction(
+          const result = await service.satelliteAction(
             String(patch.peer_id || ""),
             String(patch.satellite_action || ""),
           );
+          service.commandNotice = result?.warning || "Done.";
         } else {
           throw Object.assign(
             new Error(`Unsupported Sync Mode action ${action}`),
@@ -256,6 +290,7 @@ export function installSyncModeConfigurationAdapter(service) {
         service.commandError = error.message;
       } finally {
         service.commandRunning = false;
+        service.command = null;
       }
     });
 

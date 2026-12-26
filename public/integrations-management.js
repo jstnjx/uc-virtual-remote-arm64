@@ -147,13 +147,25 @@ export async function refreshInstalledIntegrations() {
   }
 }
 
+// Long updates continue in the background after the request was answered.
+async function waitForUpdate(id) {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const item = await management(`/${encodeURIComponent(id)}`);
+    if (item?.update?.updating) continue;
+    if (item?.update?.last_error) throw new Error(item.update.last_error);
+    return;
+  }
+}
+
 async function runAction(button, id, action) {
   const card = button.closest("[data-integration-card]");
   const buttons = [...(card?.querySelectorAll("button") || [])];
   buttons.forEach((item) => { item.disabled = true; });
   setResult("working", `${button.textContent.trim()} in progress…`);
   try {
-    await management(`/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: "POST", body: "{}" });
+    const result = await management(`/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: "POST", body: "{}" });
+    if (action === "update" && result?.state === "UPDATING") await waitForUpdate(id);
     const message = action === "reconfigure"
       ? "Reconfiguration started. Complete any requested setup in the Web Configurator."
       : `${button.textContent.trim()} completed.`;

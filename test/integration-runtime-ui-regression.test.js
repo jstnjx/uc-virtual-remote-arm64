@@ -53,7 +53,7 @@ test("AMD64 image includes ARM64 runtime libraries", () => {
 test("Sync Mode presents simple controls first", () => {
   assert.match(syncMode, />Automatic configuration synchronization</);
   assert.match(syncMode, />What gets synchronized</);
-  assert.match(syncMode, />Satellite remotes</);
+  assert.match(syncMode, /<SyncModeSatellites /);
   assert.match(syncMode, /<details class="sync-card sync-advanced">/);
   assert.match(syncMode, />Advanced settings</);
 });

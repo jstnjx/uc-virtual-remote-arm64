@@ -631,10 +631,23 @@ async function updateInstalledIntegration() {
   }
   updatingIntegration.value = true;
   try {
-    await managementRequest(
-      `/${encodeURIComponent(props.integrationId)}/update`,
-      { method: "POST", body: "{}" },
-    );
+    const path = `/${encodeURIComponent(props.integrationId)}`;
+    const result = (await managementRequest(`${path}/update`, {
+      method: "POST",
+      body: "{}",
+    })) as { state?: string } | null;
+    // Long updates continue in the background after the request was answered.
+    let updating = result?.state === "UPDATING";
+    while (updating) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      const item = (await managementRequest(path)) as {
+        update?: IntegrationUpdateStatus | null;
+      } | null;
+      updating = Boolean(item?.update?.updating);
+      if (!updating && item?.update?.last_error) {
+        throw new Error(item.update.last_error);
+      }
+    }
     await getIntegrationData(true);
   } catch (error) {
     addErrorBottom(error);
