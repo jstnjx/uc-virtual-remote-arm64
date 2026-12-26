@@ -428,14 +428,19 @@ export class PlatformHttpServer {
       return rejectWebSocketUpgrade(socket, 404, "Not Found");
     }
     // Session cookies alone must not authorize cross-origin browser sockets.
-    const origin=request.headers.origin;
-    if(origin) { let allowed=false; try { const host=new URL(origin).host; allowed=host===request.headers.host; } catch {} if(!allowed) return rejectWebSocketUpgrade(socket,403,"Forbidden"); }
+    // Cross-origin clients (such as the UC Remote app's web view) may still
+    // connect, but have to authenticate with an API key.
+    const origin = request.headers.origin;
+    let sameOrigin = !origin;
+    if (origin) {
+      try { sameOrigin = new URL(origin).host === request.headers.host; } catch {}
+    }
     const peer = acceptWebSocketUpgrade(request, socket, head);
     if (!peer) return;
     const authorization = String(request.headers.authorization || "");
     const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7) : null;
     const token = request.headers["api-key"] || bearer || url.searchParams.get("token") || null;
-    this.coreWs.attach(peer, { token, authenticated: this.#sessionAuthenticated(request) });
+    this.coreWs.attach(peer, { token, authenticated: sameOrigin && this.#sessionAuthenticated(request) });
   }
 
   async #webConfiguratorLogin(request, response) {
