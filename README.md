@@ -218,7 +218,7 @@ curl -fsSL https://raw.githubusercontent.com/jstnjx/uc-virtual-remote-arm64/main
   | sudo bash -s -- --channel edge
 
 # a specific release, or build the image locally from the checkout
-... | sudo bash -s -- --version 0.18.0
+... | sudo bash -s -- --version 0.18.1
 ... | sudo bash -s -- --build --no-cache
 
 # all options
